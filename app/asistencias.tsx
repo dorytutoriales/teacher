@@ -1,25 +1,25 @@
 import { ejecutarConTiempoMaximo, obtenerBaseDatos } from "@/lib/database";
 import {
-    faArrowLeft,
-    faCheck,
-    faMoon,
-    faSun,
-    faXmark,
+  faArrowLeft,
+  faCheck,
+  faMoon,
+  faSun,
+  faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    Modal,
-    Pressable,
-    ScrollView,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -38,7 +38,7 @@ type Alumno = {
   posicion: number;
 };
 
-type EstadoAsistencia = "presente" | "falta";
+type EstadoAsistencia = "presente" | "falta" | "otro";
 
 type RegistroAsistencia = {
   alumno: string;
@@ -71,24 +71,9 @@ const MESES = [
   "Diciembre",
 ];
 
-const MESES_CORTOS = [
-  "Ene",
-  "Feb",
-  "Mar",
-  "Abr",
-  "May",
-  "Jun",
-  "Jul",
-  "Ago",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dic",
-];
-
 const ANCHO_NUMERO = 55;
 const ANCHO_NOMBRE = 200;
-const ANCHO_FECHA = 96;
+const ANCHO_DIA = 76;
 
 const normalizarTexto = (texto: string) => {
   return texto
@@ -106,141 +91,22 @@ const formatearFechaBaseDatos = (fecha: Date) => {
   return `${anio}-${mes}-${dia}`;
 };
 
-/*
- * Devuelve el lunes correspondiente a cualquier fecha.
- *
- * Se utiliza mediodía para evitar cambios inesperados
- * provocados por horario de verano o zona horaria.
- */
-const obtenerLunesSemana = (fecha: Date) => {
-  const lunes = new Date(
-    fecha.getFullYear(),
-    fecha.getMonth(),
-    fecha.getDate(),
-    12,
-    0,
-    0,
-    0,
-  );
-
-  const diaActual = lunes.getDay();
-  const diasDesdeLunes = diaActual === 0 ? 6 : diaActual - 1;
-
-  lunes.setDate(lunes.getDate() - diasDesdeLunes);
-  return lunes;
+const crearClaveAsistencia = (idAlumno: string, fecha: string) => {
+  return `${idAlumno}__${fecha}`;
 };
 
-/*
- * Obtiene los siete días de una semana iniciando
- * siempre en lunes.
- */
-const obtenerDiasSemana = (lunesSemana: Date) => {
-  return Array.from({ length: 7 }, (_, indice) => {
-    return new Date(
-      lunesSemana.getFullYear(),
-      lunesSemana.getMonth(),
-      lunesSemana.getDate() + indice,
-      12,
-      0,
-      0,
-      0,
-    );
+const obtenerDiasDelMes = (fecha: Date) => {
+  const anio = fecha.getFullYear();
+  const mes = fecha.getMonth();
+  const totalDias = new Date(anio, mes + 1, 0).getDate();
+
+  return Array.from({ length: totalDias }, (_, indice) => {
+    return new Date(anio, mes, indice + 1, 12, 0, 0, 0);
   });
 };
 
-const obtenerDiasSemanaActual = () => {
-  return obtenerDiasSemana(obtenerLunesSemana(new Date()));
-};
-
-/*
- * Suma o resta semanas completas.
- */
-const sumarSemanas = (fecha: Date, cantidadSemanas: number) => {
-  return new Date(
-    fecha.getFullYear(),
-    fecha.getMonth(),
-    fecha.getDate() + cantidadSemanas * 7,
-    12,
-    0,
-    0,
-    0,
-  );
-};
-
-/*
- * Obtiene todas las semanas que tienen por lo menos
- * un día dentro del año seleccionado.
- *
- * De esta manera también se muestran correctamente
- * semanas que comienzan a finales de diciembre o
- * terminan a principios de enero.
- */
-const obtenerSemanasAnio = (anio: number) => {
-  const primerDiaAnio = new Date(anio, 0, 1, 12, 0, 0, 0);
-  const ultimoDiaAnio = new Date(anio, 11, 31, 12, 0, 0, 0);
-
-  let lunes = obtenerLunesSemana(primerDiaAnio);
-  const semanas: Date[] = [];
-
-  while (lunes <= ultimoDiaAnio) {
-    semanas.push(
-      new Date(
-        lunes.getFullYear(),
-        lunes.getMonth(),
-        lunes.getDate(),
-        12,
-        0,
-        0,
-        0,
-      ),
-    );
-
-    lunes = sumarSemanas(lunes, 1);
-  }
-
-  return semanas;
-};
-
-/*
- * Texto completo mostrado dentro del selector.
- */
-const formatearRangoSemana = (lunes: Date) => {
-  const dias = obtenerDiasSemana(lunes);
-  const domingo = dias[6];
-
-  if (
-    lunes.getFullYear() === domingo.getFullYear() &&
-    lunes.getMonth() === domingo.getMonth()
-  ) {
-    return `${lunes.getDate()} al ${domingo.getDate()} de ${
-      MESES[lunes.getMonth()]
-    } de ${lunes.getFullYear()}`;
-  }
-
-  if (lunes.getFullYear() === domingo.getFullYear()) {
-    return `${lunes.getDate()} de ${MESES[lunes.getMonth()]} al ${domingo.getDate()} de ${MESES[domingo.getMonth()]} de ${domingo.getFullYear()}`;
-  }
-
-  return `${lunes.getDate()} de ${
-    MESES[lunes.getMonth()]
-  } de ${lunes.getFullYear()} al ${domingo.getDate()} de ${
-    MESES[domingo.getMonth()]
-  } de ${domingo.getFullYear()}`;
-};
-
-/*
- * Texto corto mostrado junto al botón Semanas.
- */
-const formatearRangoSemanaCorto = (lunes: Date) => {
-  const domingo = obtenerDiasSemana(lunes)[6];
-
-  return `${lunes.getDate()} ${
-    MESES_CORTOS[lunes.getMonth()]
-  } - ${domingo.getDate()} ${MESES_CORTOS[domingo.getMonth()]}`;
-};
-
-const crearClaveAsistencia = (idAlumno: string, fecha: string) => {
-  return `${idAlumno}__${fecha}`;
+const formatearFechaLarga = (fecha: Date) => {
+  return `${DIAS_SEMANA[fecha.getDay()]}, ${fecha.getDate()} de ${MESES[fecha.getMonth()]} de ${fecha.getFullYear()}`;
 };
 
 export default function PantallaAsistencias() {
@@ -259,25 +125,32 @@ export default function PantallaAsistencias() {
     Record<string, boolean>
   >({});
 
-  /*
-   * Semana que se está mostrando actualmente.
-   *
-   * Al abrir la pantalla comienza siempre con
-   * la semana actual.
-   */
-  const [lunesSemanaSeleccionada, setLunesSemanaSeleccionada] = useState<Date>(
-    () => obtenerLunesSemana(new Date()),
+  const [mesSeleccionado, setMesSeleccionado] = useState<Date>(() => {
+    const hoy = new Date();
+    return new Date(hoy.getFullYear(), hoy.getMonth(), 1, 12, 0, 0, 0);
+  });
+
+  const [fechaSeleccionada, setFechaSeleccionada] = useState<Date>(() => {
+    const hoy = new Date();
+    return new Date(
+      hoy.getFullYear(),
+      hoy.getMonth(),
+      hoy.getDate(),
+      12,
+      0,
+      0,
+      0,
+    );
+  });
+
+  const [selectorMesVisible, setSelectorMesVisible] = useState(false);
+  const [anioSelectorMes, setAnioSelectorMes] = useState(() =>
+    new Date().getFullYear(),
   );
 
-  const [selectorSemanasVisible, setSelectorSemanasVisible] = useState(false);
-
-  /*
-   * Año mostrado dentro del selector de semanas.
-   */
-  const [anioSelectorSemanas, setAnioSelectorSemanas] = useState(() => {
-    const semanaActual = obtenerDiasSemanaActual();
-    return semanaActual[3].getFullYear();
-  });
+  const [paseAsistenciaVisible, setPaseAsistenciaVisible] = useState(false);
+  const [indiceAlumnoPase, setIndiceAlumnoPase] = useState(0);
+  const procesandoPaseRef = useRef(false);
 
   const obtenerParametro = (
     parametro: string | string[] | undefined,
@@ -293,71 +166,80 @@ export default function PantallaAsistencias() {
   const idClase = obtenerParametro(parametros.id, "");
   const nombreClase = obtenerParametro(parametros.nombreClase, "Clase");
 
-  /*
-   * Los días cambian automáticamente cuando el usuario
-   * selecciona otra semana.
-   */
-  const diasSemana = useMemo(() => {
-    return obtenerDiasSemana(lunesSemanaSeleccionada);
-  }, [lunesSemanaSeleccionada]);
+  const diasMes = useMemo(() => {
+    return obtenerDiasDelMes(mesSeleccionado);
+  }, [mesSeleccionado]);
 
   const fechaInicial = useMemo(() => {
-    return formatearFechaBaseDatos(diasSemana[0]);
-  }, [diasSemana]);
+    return formatearFechaBaseDatos(
+      new Date(
+        mesSeleccionado.getFullYear(),
+        mesSeleccionado.getMonth(),
+        1,
+        12,
+      ),
+    );
+  }, [mesSeleccionado]);
 
   const fechaFinal = useMemo(() => {
-    return formatearFechaBaseDatos(diasSemana[diasSemana.length - 1]);
-  }, [diasSemana]);
+    return formatearFechaBaseDatos(
+      new Date(
+        mesSeleccionado.getFullYear(),
+        mesSeleccionado.getMonth() + 1,
+        0,
+        12,
+      ),
+    );
+  }, [mesSeleccionado]);
 
-  /*
-   * Semanas disponibles dentro del año mostrado
-   * en el selector.
-   */
-  const semanasSelector = useMemo(() => {
-    return obtenerSemanasAnio(anioSelectorSemanas);
-  }, [anioSelectorSemanas]);
+  const fechaSeleccionadaTexto = formatearFechaBaseDatos(fechaSeleccionada);
 
-  /*
-   * Abre el selector mostrando el año correspondiente
-   * a la semana que actualmente está seleccionada.
-   */
-  const abrirSelectorSemanas = () => {
-    const dias = obtenerDiasSemana(lunesSemanaSeleccionada);
-
-    /*
-     * Se utiliza el jueves de la semana para identificar
-     * correctamente el año cuando la semana está entre
-     * diciembre y enero.
-     */
-    setAnioSelectorSemanas(dias[3].getFullYear());
-    setSelectorSemanasVisible(true);
+  const abrirSelectorMes = () => {
+    setAnioSelectorMes(mesSeleccionado.getFullYear());
+    setSelectorMesVisible(true);
   };
 
-  /*
-   * Cambia la semana de asistencia.
-   *
-   * El useEffect que carga los datos detectará automáticamente
-   * el nuevo intervalo fechaInicial / fechaFinal y recuperará
-   * de SQLite las asistencias guardadas para esa semana.
-   */
-  const seleccionarSemana = (lunes: Date) => {
-    setLunesSemanaSeleccionada(
+  const seleccionarMes = (mes: number) => {
+    const anio = anioSelectorMes;
+    const ultimoDia = new Date(anio, mes + 1, 0).getDate();
+    const dia = Math.min(fechaSeleccionada.getDate(), ultimoDia);
+    const nuevaFecha = new Date(anio, mes, dia, 12, 0, 0, 0);
+
+    setMesSeleccionado(new Date(anio, mes, 1, 12, 0, 0, 0));
+    setFechaSeleccionada(nuevaFecha);
+    setSelectorMesVisible(false);
+  };
+
+  const seleccionarDia = (fecha: Date) => {
+    setFechaSeleccionada(
       new Date(
-        lunes.getFullYear(),
-        lunes.getMonth(),
-        lunes.getDate(),
+        fecha.getFullYear(),
+        fecha.getMonth(),
+        fecha.getDate(),
         12,
         0,
         0,
         0,
       ),
     );
-    setSelectorSemanasVisible(false);
+  };
+
+  const irAHoy = () => {
+    const hoy = new Date();
+    setMesSeleccionado(
+      new Date(hoy.getFullYear(), hoy.getMonth(), 1, 12, 0, 0, 0),
+    );
+    setFechaSeleccionada(
+      new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate(), 12, 0, 0, 0),
+    );
+    setAnioSelectorMes(hoy.getFullYear());
+    setSelectorMesVisible(false);
   };
 
   /*
-   * Carga los alumnos de la clase y las asistencias
-   * correspondientes a la semana seleccionada.
+   * Carga los alumnos y todas las asistencias del mes seleccionado.
+   * Se conserva la misma tabla SQLite y la misma clave alumno/clase/fecha
+   * utilizada por las versiones anteriores de la pantalla.
    */
   useEffect(() => {
     let componenteActivo = true;
@@ -377,23 +259,6 @@ export default function PantallaAsistencias() {
 
         const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
 
-        /*
-         * La tabla alumnos ya existe normalmente.
-         *
-         * Se mantiene CREATE TABLE IF NOT EXISTS para que
-         * esta pantalla también pueda funcionar si se abre
-         * antes de entrar a la pantalla de Alumnos.
-         *
-         * La tabla asistencias almacena:
-         *
-         * - alumno
-         * - clase
-         * - fecha
-         * - estado
-         *
-         * La combinación alumno + clase + fecha es única.
-         * Esto permite recuperar cualquier semana posteriormente.
-         */
         await ejecutarConTiempoMaximo(
           db.execAsync(`
             CREATE TABLE IF NOT EXISTS alumnos (
@@ -432,10 +297,6 @@ export default function PantallaAsistencias() {
           `),
         );
 
-        /*
-         * Compatibilidad con bases de datos antiguas que
-         * todavía no tengan la columna posicion.
-         */
         const columnasAlumnos = await ejecutarConTiempoMaximo(
           db.getAllAsync<{ name: string }>("PRAGMA table_info(alumnos);"),
         );
@@ -479,10 +340,6 @@ export default function PantallaAsistencias() {
           ),
         );
 
-        /*
-         * Solamente se recuperan las asistencias correspondientes
-         * a la semana seleccionada.
-         */
         const registrosGuardados = await ejecutarConTiempoMaximo(
           db.getAllAsync<RegistroAsistencia>(
             `
@@ -502,7 +359,11 @@ export default function PantallaAsistencias() {
         const asistenciasCargadas: Record<string, EstadoAsistencia> = {};
 
         registrosGuardados.forEach((registro) => {
-          if (registro.estado === "presente" || registro.estado === "falta") {
+          if (
+            registro.estado === "presente" ||
+            registro.estado === "falta" ||
+            registro.estado === "otro"
+          ) {
             const clave = crearClaveAsistencia(registro.alumno, registro.fecha);
             asistenciasCargadas[clave] = registro.estado;
           }
@@ -555,9 +416,6 @@ export default function PantallaAsistencias() {
     return numeros;
   }, [alumnos]);
 
-  /*
-   * Motor de búsqueda.
-   */
   const alumnosFiltrados = useMemo(() => {
     const texto = normalizarTexto(busquedaAlumno);
 
@@ -580,9 +438,7 @@ export default function PantallaAsistencias() {
     estado: EstadoAsistencia | undefined,
   ) => {
     setAsistencias((asistenciasActuales) => {
-      const nuevasAsistencias = {
-        ...asistenciasActuales,
-      };
+      const nuevasAsistencias = { ...asistenciasActuales };
 
       if (estado) {
         nuevasAsistencias[clave] = estado;
@@ -595,117 +451,155 @@ export default function PantallaAsistencias() {
   };
 
   /*
-   * Cada toque cambia:
-   *
-   * vacío -> presente
-   * presente -> falta
-   * falta -> vacío
-   *
-   * Cada modificación se guarda inmediatamente en SQLite.
+   * Guarda inmediatamente el estado elegido en el pase de lista.
+   * Si SQLite devuelve un error, restaura el estado que tenía la celda.
    */
-  const cambiarAsistencia = async (alumno: Alumno, fecha: Date) => {
+  const guardarAsistencia = async (
+    alumno: Alumno,
+    fecha: Date,
+    estadoNuevo: EstadoAsistencia,
+  ): Promise<boolean> => {
     const fechaTexto = formatearFechaBaseDatos(fecha);
     const clave = crearClaveAsistencia(alumno.id, fechaTexto);
-
-    if (celdasGuardando[clave]) {
-      return;
-    }
-
     const estadoAnterior = asistencias[clave];
-    let estadoNuevo: EstadoAsistencia | undefined;
-
-    if (!estadoAnterior) {
-      estadoNuevo = "presente";
-    } else if (estadoAnterior === "presente") {
-      estadoNuevo = "falta";
-    } else {
-      estadoNuevo = undefined;
-    }
 
     setCeldasGuardando((celdasActuales) => ({
       ...celdasActuales,
       [clave]: true,
     }));
 
-    /*
-     * Actualización visual inmediata.
-     */
     actualizarAsistenciaLocal(clave, estadoNuevo);
 
     try {
       const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
 
-      /*
-       * Si vuelve a estado vacío se elimina el registro.
-       */
-      if (!estadoNuevo) {
-        await ejecutarConTiempoMaximo(
-          db.runAsync(
-            `
-              DELETE FROM asistencias
-              WHERE alumno = ?
-                AND clase = ?
-                AND fecha = ?;
-            `,
-            [alumno.id, idClase, fechaTexto],
-          ),
-        );
-      } else {
-        /*
-         * INSERT ... ON CONFLICT garantiza persistencia
-         * y permite modificar una asistencia ya existente
-         * sin crear registros duplicados.
-         */
-        await ejecutarConTiempoMaximo(
-          db.runAsync(
-            `
-              INSERT INTO asistencias (
-                alumno,
-                clase,
-                fecha,
-                estado
-              )
-              VALUES (?, ?, ?, ?)
-              ON CONFLICT(alumno, clase, fecha)
-              DO UPDATE SET
-                estado = excluded.estado;
-            `,
-            [alumno.id, idClase, fechaTexto, estadoNuevo],
-          ),
-        );
-      }
+      await ejecutarConTiempoMaximo(
+        db.runAsync(
+          `
+            INSERT INTO asistencias (
+              alumno,
+              clase,
+              fecha,
+              estado
+            )
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(alumno, clase, fecha)
+            DO UPDATE SET
+              estado = excluded.estado;
+          `,
+          [alumno.id, idClase, fechaTexto, estadoNuevo],
+        ),
+      );
+
+      return true;
     } catch (error) {
       console.error("Error al guardar asistencia:", error);
-
-      /*
-       * Si SQLite falla, se recupera el estado anterior
-       * para que la pantalla nunca muestre un dato que no
-       * haya sido guardado.
-       */
       actualizarAsistenciaLocal(clave, estadoAnterior);
 
       Alert.alert(
         "Error",
         "No fue posible guardar la asistencia. Inténtalo nuevamente.",
       );
+
+      return false;
     } finally {
       setCeldasGuardando((celdasActuales) => {
-        const nuevasCeldas = {
-          ...celdasActuales,
-        };
-
+        const nuevasCeldas = { ...celdasActuales };
         delete nuevasCeldas[clave];
         return nuevasCeldas;
       });
     }
   };
 
-  const anchoTabla =
-    ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_FECHA * diasSemana.length;
+  const avanzarPaseAsistencia = () => {
+    if (indiceAlumnoPase >= alumnos.length - 1) {
+      setPaseAsistenciaVisible(false);
+      setIndiceAlumnoPase(0);
+      Alert.alert(
+        "Pase de asistencia finalizado",
+        `Se terminó el pase de lista de ${alumnos.length} alumnos para el ${formatearFechaLarga(fechaSeleccionada)}.`,
+      );
+      return;
+    }
 
-  const claveSemanaSeleccionada = formatearFechaBaseDatos(
-    lunesSemanaSeleccionada,
-  );
+    setIndiceAlumnoPase((indiceActual) => indiceActual + 1);
+  };
+
+  const registrarEstadoPase = async (estado: EstadoAsistencia) => {
+    const alumnoActual = alumnos[indiceAlumnoPase];
+
+    if (!alumnoActual || procesandoPaseRef.current) {
+      return;
+    }
+
+    procesandoPaseRef.current = true;
+
+    try {
+      const guardado = await guardarAsistencia(
+        alumnoActual,
+        fechaSeleccionada,
+        estado,
+      );
+
+      if (guardado) {
+        avanzarPaseAsistencia();
+      }
+    } finally {
+      procesandoPaseRef.current = false;
+    }
+  };
+
+  const saltarAlumno = () => {
+    if (procesandoPaseRef.current) {
+      return;
+    }
+
+    avanzarPaseAsistencia();
+  };
+
+  const regresarAlumno = () => {
+    if (procesandoPaseRef.current) {
+      return;
+    }
+
+    setIndiceAlumnoPase((indiceActual) => Math.max(0, indiceActual - 1));
+  };
+
+  const abrirPaseAsistencia = () => {
+    if (cargando) {
+      return;
+    }
+
+    if (alumnos.length === 0) {
+      Alert.alert(
+        "Sin alumnos",
+        "Agrega alumnos a esta clase antes de pasar asistencia.",
+      );
+      return;
+    }
+
+    setIndiceAlumnoPase(0);
+    setPaseAsistenciaVisible(true);
+  };
+
+  const cerrarPaseAsistencia = () => {
+    if (procesandoPaseRef.current) {
+      return;
+    }
+
+    setPaseAsistenciaVisible(false);
+    setIndiceAlumnoPase(0);
+  };
+
+  const anchoTabla = ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_DIA * diasMes.length;
+  const alumnoActual = alumnos[indiceAlumnoPase];
+  const claveAlumnoActual = alumnoActual
+    ? crearClaveAsistencia(alumnoActual.id, fechaSeleccionadaTexto)
+    : "";
+  const estadoAlumnoActual = alumnoActual
+    ? asistencias[claveAlumnoActual]
+    : undefined;
+  const guardandoPase = Boolean(celdasGuardando[claveAlumnoActual]);
 
   return (
     <>
@@ -715,12 +609,12 @@ export default function PantallaAsistencias() {
         }}
       />
 
-      {/* Selector de semanas */}
+      {/* Selector de mes y año */}
       <Modal
-        visible={selectorSemanasVisible}
+        visible={selectorMesVisible}
         transparent
         animationType="fade"
-        onRequestClose={() => setSelectorSemanasVisible(false)}
+        onRequestClose={() => setSelectorMesVisible(false)}
       >
         <View
           style={{
@@ -731,26 +625,22 @@ export default function PantallaAsistencias() {
           }}
         >
           <View
-            style={{
-              maxHeight: "82%",
-            }}
+            style={{ maxHeight: "82%" }}
             className="overflow-hidden rounded-3xl bg-white dark:bg-slate-900"
           >
-            {/* Encabezado del selector */}
             <View className="border-b border-slate-200 px-5 pb-4 pt-5 dark:border-slate-700">
               <Text className="text-center text-xl font-bold text-black dark:text-white">
-                Seleccionar semana
+                Seleccionar mes
               </Text>
               <Text className="mt-1 text-center text-sm text-slate-500 dark:text-slate-400">
-                Elige la semana en la que deseas tomar asistencia
+                Elige el mes y después selecciona el día para tomar asistencia
               </Text>
             </View>
 
-            {/* Selector de año */}
             <View className="flex-row items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-700">
               <Pressable
                 onPress={() =>
-                  setAnioSelectorSemanas((anioActual) => anioActual - 1)
+                  setAnioSelectorMes((anioActual) => anioActual - 1)
                 }
                 accessibilityRole="button"
                 accessibilityLabel="Año anterior"
@@ -762,12 +652,12 @@ export default function PantallaAsistencias() {
               </Pressable>
 
               <Text className="text-lg font-bold text-black dark:text-white">
-                {anioSelectorSemanas}
+                {anioSelectorMes}
               </Text>
 
               <Pressable
                 onPress={() =>
-                  setAnioSelectorSemanas((anioActual) => anioActual + 1)
+                  setAnioSelectorMes((anioActual) => anioActual + 1)
                 }
                 accessibilityRole="button"
                 accessibilityLabel="Año siguiente"
@@ -779,90 +669,62 @@ export default function PantallaAsistencias() {
               </Pressable>
             </View>
 
-            {/* Lista de semanas */}
             <ScrollView
               showsVerticalScrollIndicator
               contentContainerStyle={{
                 paddingHorizontal: 16,
-                paddingBottom: 8,
-                paddingTop: 12,
+                paddingTop: 16,
+                paddingBottom: 12,
               }}
             >
-              {semanasSelector.map((lunes, indice) => {
-                const clave = formatearFechaBaseDatos(lunes);
-                const seleccionada = clave === claveSemanaSeleccionada;
-                const dias = obtenerDiasSemana(lunes);
+              <View className="flex-row flex-wrap justify-between">
+                {MESES.map((mes, indice) => {
+                  const seleccionado =
+                    mesSeleccionado.getFullYear() === anioSelectorMes &&
+                    mesSeleccionado.getMonth() === indice;
 
-                const perteneceAlAnio = dias.some(
-                  (fecha) => fecha.getFullYear() === anioSelectorSemanas,
-                );
-
-                if (!perteneceAlAnio) {
-                  return null;
-                }
-
-                return (
-                  <Pressable
-                    key={`${anioSelectorSemanas}-${clave}`}
-                    onPress={() => seleccionarSemana(lunes)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Seleccionar semana del ${formatearRangoSemana(
-                      lunes,
-                    )}`}
-                    className={`mb-2 rounded-2xl border px-4 py-3 active:opacity-70 ${
-                      seleccionada
-                        ? "border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-950"
-                        : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
-                    }`}
-                  >
-                    <View className="flex-row items-center justify-between">
-                      <View className="flex-1 pr-3">
-                        <Text
-                          className={`text-sm font-bold ${
-                            seleccionada
-                              ? "text-blue-600 dark:text-blue-400"
-                              : "text-black dark:text-white"
-                          }`}
-                        >
-                          Semana {indice + 1}
-                        </Text>
-                        <Text className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                          {formatearRangoSemana(lunes)}
-                        </Text>
-                      </View>
-
-                      {seleccionada ? (
-                        <View className="h-8 w-8 items-center justify-center rounded-full bg-blue-600">
-                          <FontAwesomeIcon
-                            icon={faCheck}
-                            size={16}
-                            color="#ffffff"
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  </Pressable>
-                );
-              })}
+                  return (
+                    <Pressable
+                      key={`${anioSelectorMes}-${mes}`}
+                      onPress={() => seleccionarMes(indice)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Seleccionar ${mes} de ${anioSelectorMes}`}
+                      style={{ width: "31%" }}
+                      className={`mb-3 min-h-14 items-center justify-center rounded-2xl border px-2 py-3 active:opacity-70 ${
+                        seleccionado
+                          ? "border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-950"
+                          : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+                      }`}
+                    >
+                      <Text
+                        className={`text-center text-sm font-bold ${
+                          seleccionado
+                            ? "text-blue-600 dark:text-blue-400"
+                            : "text-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        {mes}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </ScrollView>
 
-            {/* Semana actual */}
             <View className="border-t border-slate-200 px-4 py-3 dark:border-slate-700">
               <Pressable
-                onPress={() =>
-                  seleccionarSemana(obtenerLunesSemana(new Date()))
-                }
+                onPress={irAHoy}
                 accessibilityRole="button"
-                accessibilityLabel="Ir a la semana actual"
+                accessibilityLabel="Ir al mes y día de hoy"
                 className="min-h-11 items-center justify-center rounded-xl bg-blue-600 px-4 active:opacity-70"
               >
-                <Text className="font-bold text-white">Semana actual</Text>
+                <Text className="font-bold text-white">Mes actual y hoy</Text>
               </Pressable>
 
               <Pressable
-                onPress={() => setSelectorSemanasVisible(false)}
+                onPress={() => setSelectorMesVisible(false)}
                 accessibilityRole="button"
-                accessibilityLabel="Cerrar selector de semanas"
+                accessibilityLabel="Cerrar selector de mes"
                 className="mt-2 min-h-11 items-center justify-center rounded-xl bg-slate-100 px-4 active:opacity-70 dark:bg-slate-800"
               >
                 <Text className="font-semibold text-slate-700 dark:text-slate-200">
@@ -870,6 +732,166 @@ export default function PantallaAsistencias() {
                 </Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Ventana del pase de asistencia */}
+      <Modal
+        visible={paseAsistenciaVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={cerrarPaseAsistencia}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 20,
+            backgroundColor: "rgba(0, 0, 0, 0.55)",
+          }}
+        >
+          <View className="overflow-hidden rounded-3xl bg-white dark:bg-slate-900">
+            <View className="border-b border-slate-200 px-5 pb-4 pt-5 dark:border-slate-700">
+              <View className="flex-row items-center justify-between">
+                <Text className="text-lg font-bold text-black dark:text-white">
+                  Pase de asistencia
+                </Text>
+
+                <Pressable
+                  onPress={cerrarPaseAsistencia}
+                  disabled={guardandoPase}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar pase de asistencia"
+                  className="rounded-xl bg-slate-100 px-3 py-2 active:opacity-70 dark:bg-slate-800"
+                >
+                  <Text className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Cerrar
+                  </Text>
+                </Pressable>
+              </View>
+
+              <Text className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400">
+                {formatearFechaLarga(fechaSeleccionada)}
+              </Text>
+            </View>
+
+            {alumnoActual ? (
+              <View className="p-5">
+                <Text className="text-center text-sm font-semibold text-blue-600 dark:text-blue-400">
+                  Alumno {indiceAlumnoPase + 1} de {alumnos.length}
+                </Text>
+
+                <Text className="mt-3 text-center text-2xl font-bold text-black dark:text-white">
+                  {alumnoActual.nombre}
+                </Text>
+
+                {estadoAlumnoActual ? (
+                  <View className="mt-3 items-center">
+                    <Text className="text-xs text-slate-500 dark:text-slate-400">
+                      Registro actual:{" "}
+                      {estadoAlumnoActual === "presente"
+                        ? "Asistió"
+                        : estadoAlumnoActual === "falta"
+                          ? "No asistió"
+                          : "Otro"}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {guardandoPase ? (
+                  <View className="mt-4 items-center">
+                    <ActivityIndicator
+                      size="small"
+                      color={modoOscuro ? "#60a5fa" : "#2563eb"}
+                    />
+                    <Text className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                      Guardando asistencia...
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View className="mt-6 gap-3">
+                  <Pressable
+                    onPress={() => void registrarEstadoPase("presente")}
+                    disabled={guardandoPase}
+                    accessibilityRole="button"
+                    accessibilityLabel="Registrar que asistió"
+                    className={`min-h-14 items-center justify-center rounded-2xl bg-green-600 px-4 active:opacity-70 ${
+                      guardandoPase ? "opacity-50" : ""
+                    }`}
+                  >
+                    <Text className="text-base font-bold text-white">
+                      Asistió
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void registrarEstadoPase("falta")}
+                    disabled={guardandoPase}
+                    accessibilityRole="button"
+                    accessibilityLabel="Registrar que no asistió"
+                    className={`min-h-14 items-center justify-center rounded-2xl bg-red-600 px-4 active:opacity-70 ${
+                      guardandoPase ? "opacity-50" : ""
+                    }`}
+                  >
+                    <Text className="text-base font-bold text-white">
+                      No asistió
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void registrarEstadoPase("otro")}
+                    disabled={guardandoPase}
+                    accessibilityRole="button"
+                    accessibilityLabel="Registrar otro estado de asistencia"
+                    className={`min-h-14 items-center justify-center rounded-2xl bg-amber-500 px-4 active:opacity-70 ${
+                      guardandoPase ? "opacity-50" : ""
+                    }`}
+                  >
+                    <Text className="text-base font-bold text-white">Otro</Text>
+                  </Pressable>
+                </View>
+
+                <View className="mt-4 flex-row gap-3">
+                  <Pressable
+                    onPress={saltarAlumno}
+                    disabled={guardandoPase}
+                    accessibilityRole="button"
+                    accessibilityLabel="Saltar alumno sin modificar su asistencia"
+                    className={`min-h-12 flex-1 items-center justify-center rounded-xl bg-slate-200 px-3 active:opacity-70 dark:bg-slate-700 ${
+                      guardandoPase ? "opacity-50" : ""
+                    }`}
+                  >
+                    <Text className="font-bold text-slate-800 dark:text-white">
+                      Saltar
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={regresarAlumno}
+                    disabled={indiceAlumnoPase === 0 || guardandoPase}
+                    accessibilityRole="button"
+                    accessibilityLabel="Regresar al alumno anterior"
+                    className={`min-h-12 flex-1 items-center justify-center rounded-xl bg-blue-100 px-3 active:opacity-70 dark:bg-blue-950 ${
+                      indiceAlumnoPase === 0 || guardandoPase
+                        ? "opacity-40"
+                        : ""
+                    }`}
+                  >
+                    <Text className="font-bold text-blue-700 dark:text-blue-300">
+                      Regresar
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View className="p-6">
+                <Text className="text-center text-base text-slate-600 dark:text-slate-300">
+                  No hay alumnos disponibles para el pase de asistencia.
+                </Text>
+              </View>
+            )}
           </View>
         </View>
       </Modal>
@@ -932,27 +954,120 @@ export default function PantallaAsistencias() {
             </Text>
           </View>
 
-          {/* Selector de semana colocado fuera de la tabla */}
+          {/* Selector del mes y día */}
           <View className="mt-4 flex-row items-center justify-center">
             <Pressable
-              onPress={abrirSelectorSemanas}
+              onPress={abrirSelectorMes}
               accessibilityRole="button"
-              accessibilityLabel="Seleccionar semana de asistencia"
+              accessibilityLabel="Seleccionar mes de asistencia"
               className="min-h-11 items-center justify-center rounded-xl bg-blue-600 px-5 active:opacity-70 dark:bg-blue-500"
             >
               <Text className="text-center text-sm font-bold text-white">
-                Semanas
+                {MESES[mesSeleccionado.getMonth()]}{" "}
+                {mesSeleccionado.getFullYear()}
               </Text>
             </Pressable>
 
             <View className="ml-3 min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 dark:border-slate-700 dark:bg-slate-900">
               <Text className="text-center text-sm font-semibold text-slate-700 dark:text-slate-200">
-                {formatearRangoSemanaCorto(lunesSemanaSeleccionada)}
+                Día {fechaSeleccionada.getDate()}
               </Text>
             </View>
           </View>
 
-          {/* Motor de búsqueda */}
+          <View className="mt-3 flex-row items-center justify-between">
+            <Text className="text-sm font-bold text-slate-700 dark:text-slate-200">
+              Selecciona el día
+            </Text>
+
+            <Pressable
+              onPress={irAHoy}
+              accessibilityRole="button"
+              accessibilityLabel="Seleccionar el día de hoy"
+              className="rounded-lg px-3 py-1 active:opacity-70"
+            >
+              <Text className="text-sm font-bold text-blue-600 dark:text-blue-400">
+                Hoy
+              </Text>
+            </Pressable>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            className="mt-2 max-h-16 flex-grow-0"
+            contentContainerStyle={{ paddingRight: 4 }}
+          >
+            {diasMes.map((fecha) => {
+              const fechaTexto = formatearFechaBaseDatos(fecha);
+              const seleccionada = fechaTexto === fechaSeleccionadaTexto;
+              const hoy = new Date();
+              const esHoy =
+                fecha.getFullYear() === hoy.getFullYear() &&
+                fecha.getMonth() === hoy.getMonth() &&
+                fecha.getDate() === hoy.getDate();
+
+              return (
+                <Pressable
+                  key={fechaTexto}
+                  onPress={() => seleccionarDia(fecha)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Seleccionar ${formatearFechaLarga(fecha)}`}
+                  className={`mr-2 min-w-14 items-center justify-center rounded-xl border px-3 py-2 active:opacity-70 ${
+                    seleccionada
+                      ? "border-blue-500 bg-blue-600 dark:border-blue-400 dark:bg-blue-500"
+                      : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
+                  }`}
+                >
+                  <Text
+                    className={`text-[10px] font-semibold ${
+                      seleccionada
+                        ? "text-blue-100"
+                        : "text-slate-500 dark:text-slate-400"
+                    }`}
+                  >
+                    {DIAS_SEMANA[fecha.getDay()].slice(0, 3)}
+                  </Text>
+                  <Text
+                    className={`text-base font-bold ${
+                      seleccionada
+                        ? "text-white"
+                        : "text-slate-800 dark:text-slate-100"
+                    }`}
+                  >
+                    {fecha.getDate()}
+                  </Text>
+                  {esHoy ? (
+                    <Text
+                      className={`text-[9px] font-bold ${
+                        seleccionada
+                          ? "text-blue-100"
+                          : "text-blue-600 dark:text-blue-400"
+                      }`}
+                    >
+                      Hoy
+                    </Text>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          <Pressable
+            onPress={abrirPaseAsistencia}
+            disabled={cargando || alumnos.length === 0}
+            accessibilityRole="button"
+            accessibilityLabel="Pasar asistencia del día seleccionado"
+            className={`mt-3 min-h-12 items-center justify-center rounded-2xl bg-green-600 px-4 active:opacity-70 ${
+              cargando || alumnos.length === 0 ? "opacity-50" : ""
+            }`}
+          >
+            <Text className="text-base font-bold text-white">
+              Pasar asistencia
+            </Text>
+          </Pressable>
+
+          {/* Búsqueda de alumnos */}
           <TextInput
             value={busquedaAlumno}
             onChangeText={setBusquedaAlumno}
@@ -962,17 +1077,20 @@ export default function PantallaAsistencias() {
             autoCorrect={false}
             returnKeyType="search"
             accessibilityLabel="Buscar alumnos"
-            className="mt-4 min-h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            className="mt-3 min-h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
           />
 
-          {/* Explicación de las casillas */}
-          <View className="mt-3 rounded-xl bg-blue-50 px-4 py-3 dark:bg-slate-900">
-            <Text className="text-center text-sm text-slate-600 dark:text-slate-300">
-              Toca una casilla: vacío → ✓ presente → ✕ falta → vacío
+          {/* Leyenda de los estados */}
+          <View className="mt-3 rounded-xl bg-blue-50 px-3 py-3 dark:bg-slate-900">
+            <Text className="text-center text-xs text-slate-600 dark:text-slate-300">
+              ✓ Asistió · ✕ No asistió · OTR Otro · — Sin registro
+            </Text>
+            <Text className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+              {formatearFechaLarga(fechaSeleccionada)}
             </Text>
           </View>
 
-          {/* Contenido */}
+          {/* Tabla mensual */}
           <View className="mt-4 flex-1">
             {cargando ? (
               <View className="flex-1 items-center justify-center">
@@ -1005,9 +1123,7 @@ export default function PantallaAsistencias() {
                 horizontal
                 nestedScrollEnabled
                 showsHorizontalScrollIndicator
-                style={{
-                  flex: 1,
-                }}
+                style={{ flex: 1 }}
               >
                 <View
                   style={{
@@ -1016,13 +1132,10 @@ export default function PantallaAsistencias() {
                   }}
                   className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
                 >
-                  {/* Encabezados */}
+                  {/* Encabezados de la tabla */}
                   <View className="flex-row bg-blue-50 dark:bg-slate-800">
-                    {/* Número */}
                     <View
-                      style={{
-                        width: ANCHO_NUMERO,
-                      }}
+                      style={{ width: ANCHO_NUMERO }}
                       className="items-center justify-center border-r border-slate-200 px-1 py-3 dark:border-slate-700"
                     >
                       <Text className="text-center text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -1030,11 +1143,8 @@ export default function PantallaAsistencias() {
                       </Text>
                     </View>
 
-                    {/* Alumno */}
                     <View
-                      style={{
-                        width: ANCHO_NOMBRE,
-                      }}
+                      style={{ width: ANCHO_NOMBRE }}
                       className="justify-center border-r border-slate-200 px-3 py-3 dark:border-slate-700"
                     >
                       <Text className="text-center text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -1042,43 +1152,47 @@ export default function PantallaAsistencias() {
                       </Text>
                     </View>
 
-                    {/* Días de la semana */}
-                    {diasSemana.map((fecha) => {
+                    {diasMes.map((fecha) => {
                       const fechaTexto = formatearFechaBaseDatos(fecha);
+                      const seleccionada =
+                        fechaTexto === fechaSeleccionadaTexto;
 
                       return (
                         <View
                           key={fechaTexto}
-                          style={{
-                            width: ANCHO_FECHA,
-                          }}
-                          className="items-center justify-center border-r border-slate-200 px-2 py-3 dark:border-slate-700"
+                          style={{ width: ANCHO_DIA }}
+                          className={`items-center justify-center border-r border-slate-200 px-1 py-2 dark:border-slate-700 ${
+                            seleccionada ? "bg-blue-100 dark:bg-blue-950" : ""
+                          }`}
                         >
-                          <Text className="text-center text-xs font-bold text-blue-600 dark:text-blue-400">
-                            {DIAS_SEMANA[fecha.getDay()]}
+                          <Text
+                            className={`text-center text-[10px] font-bold ${
+                              seleccionada
+                                ? "text-blue-700 dark:text-blue-300"
+                                : "text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            {DIAS_SEMANA[fecha.getDay()].slice(0, 3)}
                           </Text>
-                          <Text className="mt-1 text-center text-lg font-bold text-black dark:text-white">
+                          <Text
+                            className={`mt-1 text-base font-bold ${
+                              seleccionada
+                                ? "text-blue-700 dark:text-blue-300"
+                                : "text-black dark:text-white"
+                            }`}
+                          >
                             {fecha.getDate()}
-                          </Text>
-
-                          <Text className="text-center text-xs text-slate-600 dark:text-slate-300">
-                            {MESES[fecha.getMonth()]}
-                          </Text>
-                          <Text className="text-center text-xs text-slate-500 dark:text-slate-400">
-                            {fecha.getFullYear()}
                           </Text>
                         </View>
                       );
                     })}
                   </View>
 
-                  {/* Filas de alumnos */}
+                  {/* Filas de alumnos; las celdas solo muestran el estado guardado */}
                   <ScrollView
                     nestedScrollEnabled
                     showsVerticalScrollIndicator
-                    style={{
-                      flex: 1,
-                    }}
+                    style={{ flex: 1 }}
                   >
                     {alumnosFiltrados.map((alumno, indiceFiltrado) => {
                       const numeroAlumno =
@@ -1089,7 +1203,6 @@ export default function PantallaAsistencias() {
                           key={alumno.id}
                           className="flex-row border-t border-slate-200 dark:border-slate-700"
                         >
-                          {/* Número progresivo */}
                           <View
                             style={{
                               width: ANCHO_NUMERO,
@@ -1104,7 +1217,6 @@ export default function PantallaAsistencias() {
                             </View>
                           </View>
 
-                          {/* Nombre */}
                           <View
                             style={{
                               width: ANCHO_NOMBRE,
@@ -1120,65 +1232,56 @@ export default function PantallaAsistencias() {
                             </Text>
                           </View>
 
-                          {/* Casillas de asistencia */}
-                          {diasSemana.map((fecha) => {
+                          {diasMes.map((fecha) => {
                             const fechaTexto = formatearFechaBaseDatos(fecha);
                             const clave = crearClaveAsistencia(
                               alumno.id,
                               fechaTexto,
                             );
                             const estado = asistencias[clave];
-                            const guardando = Boolean(celdasGuardando[clave]);
+                            const seleccionada =
+                              fechaTexto === fechaSeleccionadaTexto;
 
                             return (
                               <View
                                 key={clave}
                                 style={{
-                                  width: ANCHO_FECHA,
+                                  width: ANCHO_DIA,
                                   minHeight: 64,
                                 }}
-                                className="items-center justify-center border-r border-slate-200 dark:border-slate-700"
+                                className={`items-center justify-center border-r border-slate-200 dark:border-slate-700 ${
+                                  seleccionada
+                                    ? "bg-blue-50/70 dark:bg-blue-950/30"
+                                    : ""
+                                }`}
                               >
-                                <Pressable
-                                  onPress={() =>
-                                    void cambiarAsistencia(alumno, fecha)
-                                  }
-                                  disabled={guardando}
-                                  accessibilityRole="button"
-                                  accessibilityLabel={
-                                    estado === "presente"
-                                      ? `${alumno.nombre}, presente el ${fechaTexto}`
-                                      : estado === "falta"
-                                        ? `${alumno.nombre}, falta el ${fechaTexto}`
-                                        : `${alumno.nombre}, sin asistencia registrada el ${fechaTexto}`
-                                  }
-                                  className={`h-10 w-10 items-center justify-center rounded-lg border-2 active:opacity-60 ${
-                                    estado === "presente"
-                                      ? "border-green-500 bg-green-50 dark:bg-green-950"
-                                      : estado === "falta"
-                                        ? "border-red-500 bg-red-50 dark:bg-red-950"
-                                        : "border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
-                                  }`}
-                                >
-                                  {guardando ? (
-                                    <ActivityIndicator
-                                      size="small"
-                                      color={modoOscuro ? "#60a5fa" : "#2563eb"}
-                                    />
-                                  ) : estado === "presente" ? (
+                                {estado === "presente" ? (
+                                  <View className="h-9 w-9 items-center justify-center rounded-lg bg-green-50 dark:bg-green-950">
                                     <FontAwesomeIcon
                                       icon={faCheck}
-                                      size={21}
+                                      size={20}
                                       color="#16a34a"
                                     />
-                                  ) : estado === "falta" ? (
+                                  </View>
+                                ) : estado === "falta" ? (
+                                  <View className="h-9 w-9 items-center justify-center rounded-lg bg-red-50 dark:bg-red-950">
                                     <FontAwesomeIcon
                                       icon={faXmark}
-                                      size={22}
+                                      size={20}
                                       color="#dc2626"
                                     />
-                                  ) : null}
-                                </Pressable>
+                                  </View>
+                                ) : estado === "otro" ? (
+                                  <View className="h-9 w-9 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950">
+                                    <Text className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                                      OTR
+                                    </Text>
+                                  </View>
+                                ) : (
+                                  <Text className="text-lg font-medium text-slate-300 dark:text-slate-600">
+                                    —
+                                  </Text>
+                                )}
                               </View>
                             );
                           })}
