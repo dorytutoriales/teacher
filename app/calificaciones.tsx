@@ -1453,11 +1453,11 @@ export default function PantallaCalificaciones() {
     idAlumno: string,
     idTrabajo: string,
     calificacion: string,
-  ) => {
+  ): Promise<boolean> => {
     const clave = crearClaveCalificacion(idAlumno, idTrabajo);
 
     if (celdasGuardando[clave]) {
-      return;
+      return false;
     }
 
     const calificacionLimpia = calificacion.trim();
@@ -1474,11 +1474,11 @@ export default function PantallaCalificaciones() {
         await ejecutarConTiempoMaximo(
           db.runAsync(
             `
-              DELETE FROM calificaciones
-              WHERE alumno = ?
-                AND clase = ?
-                AND trabajo = ?;
-            `,
+            DELETE FROM calificaciones
+            WHERE alumno = ?
+              AND clase = ?
+              AND trabajo = ?;
+          `,
             [idAlumno, idClase, idTrabajo],
           ),
         );
@@ -1491,37 +1491,44 @@ export default function PantallaCalificaciones() {
           delete nuevasCalificaciones[clave];
           return nuevasCalificaciones;
         });
-      } else {
-        await ejecutarConTiempoMaximo(
-          db.runAsync(
-            `
-              INSERT INTO calificaciones (
-                alumno,
-                clase,
-                trabajo,
-                calificacion
-              )
-              VALUES (?, ?, ?, ?)
-              ON CONFLICT(alumno, trabajo)
-              DO UPDATE SET
-                clase = excluded.clase,
-                calificacion = excluded.calificacion;
-            `,
-            [idAlumno, idClase, idTrabajo, calificacionLimpia],
-          ),
-        );
 
-        setCalificaciones((calificacionesActuales) => ({
-          ...calificacionesActuales,
-          [clave]: calificacionLimpia,
-        }));
+        return true;
       }
+
+      await ejecutarConTiempoMaximo(
+        db.runAsync(
+          `
+          INSERT INTO calificaciones (
+            alumno,
+            clase,
+            trabajo,
+            calificacion
+          )
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(alumno, trabajo)
+          DO UPDATE SET
+            clase = excluded.clase,
+            calificacion = excluded.calificacion;
+        `,
+          [idAlumno, idClase, idTrabajo, calificacionLimpia],
+        ),
+      );
+
+      setCalificaciones((calificacionesActuales) => ({
+        ...calificacionesActuales,
+        [clave]: calificacionLimpia,
+      }));
+
+      return true;
     } catch (error) {
       console.error("Error al guardar calificación:", error);
+
       Alert.alert(
         "Error",
         "No fue posible guardar la calificación. Inténtalo nuevamente.",
       );
+
+      return false;
     } finally {
       setCeldasGuardando((estadoActual) => {
         const nuevoEstado = {
@@ -1701,6 +1708,13 @@ export default function PantallaCalificaciones() {
                 Agregar trabajo/proyecto
               </Text>
             </Pressable>
+
+            <EscanearTrabajo
+              idClase={idClase}
+              trabajos={trabajos}
+              modoOscuro={modoOscuro}
+              onGuardar={guardarCalificacion}
+            />
           </View>
 
           <View className="mt-4 flex-1">

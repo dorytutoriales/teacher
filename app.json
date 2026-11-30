@@ -51,6 +51,12 @@
             "com.google.android.tts"
           ]
         }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Permitir que DoryTeacher use la cámara para escanear los códigos QR de los alumnos."
+        }
       ]
     ],
     "experiments": {
