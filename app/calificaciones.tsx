@@ -1,3 +1,4 @@
+import EscanearTrabajo from "@/components/EscanearTrabajo";
 import { ejecutarConTiempoMaximo, obtenerBaseDatos } from "@/lib/database";
 import {
   faArrowLeft,
