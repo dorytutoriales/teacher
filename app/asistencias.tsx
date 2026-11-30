@@ -38,7 +38,14 @@ type Alumno = {
   posicion: number;
 };
 
-type EstadoAsistencia = "presente" | "falta" | "otro";
+type EstadoAsistencia = "presente" | "falta" | "otro" | `otro:${string}`;
+
+type OpcionOtroAsistencia = {
+  id: string;
+  clase: string;
+  nombre: string;
+  posicion: number;
+};
 
 type RegistroAsistencia = {
   alumno: string;
@@ -47,13 +54,13 @@ type RegistroAsistencia = {
 };
 
 const DIAS_SEMANA = [
-  "Domingo",
   "Lunes",
   "Martes",
   "Miércoles",
   "Jueves",
   "Viernes",
   "Sábado",
+  "Domingo",
 ];
 
 const MESES = [
@@ -73,7 +80,7 @@ const MESES = [
 
 const ANCHO_NUMERO = 55;
 const ANCHO_NOMBRE = 200;
-const ANCHO_DIA = 76;
+const ANCHO_ESTADO = 140;
 
 const normalizarTexto = (texto: string) => {
   return texto
@@ -105,8 +112,34 @@ const obtenerDiasDelMes = (fecha: Date) => {
   });
 };
 
+const obtenerNombreDia = (fecha: Date) => {
+  // JavaScript considera domingo como 0; aquí la semana comienza en lunes.
+  return DIAS_SEMANA[(fecha.getDay() + 6) % 7];
+};
+
+const obtenerSemanasDelMes = (fecha: Date): Array<Array<Date | null>> => {
+  const dias = obtenerDiasDelMes(fecha);
+  const espaciosIniciales = (dias[0].getDay() + 6) % 7;
+  const celdas: Array<Date | null> = [
+    ...Array.from({ length: espaciosIniciales }, () => null),
+    ...dias,
+  ];
+
+  while (celdas.length % 7 !== 0) {
+    celdas.push(null);
+  }
+
+  const semanas: Array<Array<Date | null>> = [];
+
+  for (let indice = 0; indice < celdas.length; indice += 7) {
+    semanas.push(celdas.slice(indice, indice + 7));
+  }
+
+  return semanas;
+};
+
 const formatearFechaLarga = (fecha: Date) => {
-  return `${DIAS_SEMANA[fecha.getDay()]}, ${fecha.getDate()} de ${MESES[fecha.getMonth()]} de ${fecha.getFullYear()}`;
+  return `${obtenerNombreDia(fecha)}, ${fecha.getDate()} de ${MESES[fecha.getMonth()]} de ${fecha.getFullYear()}`;
 };
 
 export default function PantallaAsistencias() {
@@ -124,6 +157,13 @@ export default function PantallaAsistencias() {
   const [celdasGuardando, setCeldasGuardando] = useState<
     Record<string, boolean>
   >({});
+  const [opcionesOtro, setOpcionesOtro] = useState<OpcionOtroAsistencia[]>([]);
+  const [definirOtroVisible, setDefinirOtroVisible] = useState(false);
+  const [nombreOpcionOtro, setNombreOpcionOtro] = useState("");
+  const [opcionOtroEditandoId, setOpcionOtroEditandoId] = useState<
+    string | null
+  >(null);
+  const [guardandoOpcionOtro, setGuardandoOpcionOtro] = useState(false);
 
   const [mesSeleccionado, setMesSeleccionado] = useState<Date>(() => {
     const hoy = new Date();
@@ -150,6 +190,7 @@ export default function PantallaAsistencias() {
 
   const [paseAsistenciaVisible, setPaseAsistenciaVisible] = useState(false);
   const [indiceAlumnoPase, setIndiceAlumnoPase] = useState(0);
+  const [seleccionOtroVisible, setSeleccionOtroVisible] = useState(false);
   const procesandoPaseRef = useRef(false);
 
   const obtenerParametro = (
@@ -166,9 +207,25 @@ export default function PantallaAsistencias() {
   const idClase = obtenerParametro(parametros.id, "");
   const nombreClase = obtenerParametro(parametros.nombreClase, "Clase");
 
-  const diasMes = useMemo(() => {
-    return obtenerDiasDelMes(mesSeleccionado);
+  const semanasMes = useMemo(() => {
+    return obtenerSemanasDelMes(mesSeleccionado);
   }, [mesSeleccionado]);
+
+  const obtenerEtiquetaEstado = (estado?: EstadoAsistencia) => {
+    if (estado === "presente") {
+      return "Asistió";
+    }
+
+    if (estado === "falta") {
+      return "No asistió";
+    }
+
+    if (estado?.startsWith("otro:")) {
+      return estado.slice("otro:".length);
+    }
+
+    return estado === "otro" ? "Otro" : "Sin registro";
+  };
 
   const fechaInicial = useMemo(() => {
     return formatearFechaBaseDatos(
@@ -252,6 +309,7 @@ export default function PantallaAsistencias() {
           if (componenteActivo) {
             setAlumnos([]);
             setAsistencias({});
+            setOpcionesOtro([]);
           }
 
           return;
@@ -294,6 +352,20 @@ export default function PantallaAsistencias() {
 
             CREATE INDEX IF NOT EXISTS indice_asistencias_alumno
             ON asistencias(alumno);
+
+            CREATE TABLE IF NOT EXISTS opciones_otro_asistencia (
+              id TEXT PRIMARY KEY NOT NULL,
+              clase TEXT NOT NULL,
+              nombre TEXT NOT NULL,
+              posicion INTEGER NOT NULL DEFAULT 0,
+              UNIQUE(clase, nombre),
+              FOREIGN KEY (clase)
+                REFERENCES clase(id)
+                ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS indice_opciones_otro_clase
+            ON opciones_otro_asistencia(clase);
           `),
         );
 
@@ -340,6 +412,18 @@ export default function PantallaAsistencias() {
           ),
         );
 
+        const opcionesOtroGuardadas = await ejecutarConTiempoMaximo(
+          db.getAllAsync<OpcionOtroAsistencia>(
+            `
+              SELECT id, clase, nombre, posicion
+              FROM opciones_otro_asistencia
+              WHERE clase = ?
+              ORDER BY posicion ASC, nombre COLLATE NOCASE ASC;
+            `,
+            [idClase],
+          ),
+        );
+
         const registrosGuardados = await ejecutarConTiempoMaximo(
           db.getAllAsync<RegistroAsistencia>(
             `
@@ -362,7 +446,8 @@ export default function PantallaAsistencias() {
           if (
             registro.estado === "presente" ||
             registro.estado === "falta" ||
-            registro.estado === "otro"
+            registro.estado === "otro" ||
+            registro.estado.startsWith("otro:")
           ) {
             const clave = crearClaveAsistencia(registro.alumno, registro.fecha);
             asistenciasCargadas[clave] = registro.estado;
@@ -372,6 +457,7 @@ export default function PantallaAsistencias() {
         if (componenteActivo) {
           setAlumnos(alumnosGuardados);
           setAsistencias(asistenciasCargadas);
+          setOpcionesOtro(opcionesOtroGuardadas);
         }
       } catch (error) {
         console.error("Error al cargar asistencias:", error);
@@ -379,6 +465,7 @@ export default function PantallaAsistencias() {
         if (componenteActivo) {
           setAlumnos([]);
           setAsistencias({});
+          setOpcionesOtro([]);
         }
 
         Alert.alert(
@@ -432,6 +519,140 @@ export default function PantallaAsistencias() {
       );
     });
   }, [alumnos, busquedaAlumno, numeroPorAlumno]);
+
+  const abrirDefinirOtro = () => {
+    setNombreOpcionOtro("");
+    setOpcionOtroEditandoId(null);
+    setDefinirOtroVisible(true);
+  };
+
+  const cerrarDefinirOtro = () => {
+    if (guardandoOpcionOtro) {
+      return;
+    }
+
+    setDefinirOtroVisible(false);
+    setNombreOpcionOtro("");
+    setOpcionOtroEditandoId(null);
+  };
+
+  const guardarOpcionOtro = async () => {
+    const nombre = nombreOpcionOtro.trim();
+
+    if (!nombre) {
+      Alert.alert("Falta el nombre", "Escribe el nombre de la opción.");
+      return;
+    }
+
+    if (!idClase || guardandoOpcionOtro) {
+      return;
+    }
+
+    setGuardandoOpcionOtro(true);
+
+    try {
+      const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+
+      if (opcionOtroEditandoId) {
+        await ejecutarConTiempoMaximo(
+          db.runAsync(
+            `
+              UPDATE opciones_otro_asistencia
+              SET nombre = ?
+              WHERE id = ? AND clase = ?;
+            `,
+            [nombre, opcionOtroEditandoId, idClase],
+          ),
+        );
+      } else {
+        const id = `otro_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+        await ejecutarConTiempoMaximo(
+          db.runAsync(
+            `
+              INSERT INTO opciones_otro_asistencia (
+                id,
+                clase,
+                nombre,
+                posicion
+              )
+              VALUES (?, ?, ?, ?);
+            `,
+            [id, idClase, nombre, opcionesOtro.length + 1],
+          ),
+        );
+      }
+
+      const opcionesActualizadas = await ejecutarConTiempoMaximo(
+        db.getAllAsync<OpcionOtroAsistencia>(
+          `
+            SELECT id, clase, nombre, posicion
+            FROM opciones_otro_asistencia
+            WHERE clase = ?
+            ORDER BY posicion ASC, nombre COLLATE NOCASE ASC;
+          `,
+          [idClase],
+        ),
+      );
+
+      setOpcionesOtro(opcionesActualizadas);
+      setNombreOpcionOtro("");
+      setOpcionOtroEditandoId(null);
+    } catch (error) {
+      console.error("Error al guardar opción de asistencia:", error);
+      Alert.alert(
+        "No se pudo guardar",
+        "Comprueba que la opción no exista ya y vuelve a intentarlo.",
+      );
+    } finally {
+      setGuardandoOpcionOtro(false);
+    }
+  };
+
+  const editarOpcionOtro = (opcion: OpcionOtroAsistencia) => {
+    setOpcionOtroEditandoId(opcion.id);
+    setNombreOpcionOtro(opcion.nombre);
+  };
+
+  const eliminarOpcionOtro = (opcion: OpcionOtroAsistencia) => {
+    Alert.alert(
+      "Eliminar opción",
+      `¿Quieres eliminar la opción «${opcion.nombre}»? Los registros anteriores conservarán el texto guardado.`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              try {
+                const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+                await ejecutarConTiempoMaximo(
+                  db.runAsync(
+                    `
+                      DELETE FROM opciones_otro_asistencia
+                      WHERE id = ? AND clase = ?;
+                    `,
+                    [opcion.id, idClase],
+                  ),
+                );
+                setOpcionesOtro((actuales) =>
+                  actuales.filter((actual) => actual.id !== opcion.id),
+                );
+                if (opcionOtroEditandoId === opcion.id) {
+                  setOpcionOtroEditandoId(null);
+                  setNombreOpcionOtro("");
+                }
+              } catch (error) {
+                console.error("Error al eliminar opción de asistencia:", error);
+                Alert.alert("Error", "No fue posible eliminar la opción.");
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
 
   const actualizarAsistenciaLocal = (
     clave: string,
@@ -512,6 +733,8 @@ export default function PantallaAsistencias() {
   };
 
   const avanzarPaseAsistencia = () => {
+    setSeleccionOtroVisible(false);
+
     if (indiceAlumnoPase >= alumnos.length - 1) {
       setPaseAsistenciaVisible(false);
       setIndiceAlumnoPase(0);
@@ -562,6 +785,7 @@ export default function PantallaAsistencias() {
       return;
     }
 
+    setSeleccionOtroVisible(false);
     setIndiceAlumnoPase((indiceActual) => Math.max(0, indiceActual - 1));
   };
 
@@ -579,6 +803,7 @@ export default function PantallaAsistencias() {
     }
 
     setIndiceAlumnoPase(0);
+    setSeleccionOtroVisible(false);
     setPaseAsistenciaVisible(true);
   };
 
@@ -589,9 +814,10 @@ export default function PantallaAsistencias() {
 
     setPaseAsistenciaVisible(false);
     setIndiceAlumnoPase(0);
+    setSeleccionOtroVisible(false);
   };
 
-  const anchoTabla = ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_DIA * diasMes.length;
+  const anchoTabla = ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_ESTADO;
   const alumnoActual = alumnos[indiceAlumnoPase];
   const claveAlumnoActual = alumnoActual
     ? crearClaveAsistencia(alumnoActual.id, fechaSeleccionadaTexto)
@@ -736,6 +962,162 @@ export default function PantallaAsistencias() {
         </View>
       </Modal>
 
+      {/* Ventana para definir las opciones personalizadas de Otro */}
+      <Modal
+        visible={definirOtroVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={cerrarDefinirOtro}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 18,
+            backgroundColor: "rgba(0, 0, 0, 0.55)",
+          }}
+        >
+          <View
+            style={{ maxHeight: "88%" }}
+            className="overflow-hidden rounded-3xl bg-white dark:bg-slate-900"
+          >
+            <View className="border-b border-slate-200 px-5 pb-4 pt-5 dark:border-slate-700">
+              <View className="flex-row items-center justify-between">
+                <Text className="text-lg font-bold text-black dark:text-white">
+                  Definir Otro
+                </Text>
+                <Pressable
+                  onPress={cerrarDefinirOtro}
+                  disabled={guardandoOpcionOtro}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar definición de opciones"
+                  className="rounded-xl bg-slate-100 px-3 py-2 active:opacity-70 dark:bg-slate-800"
+                >
+                  <Text className="font-semibold text-slate-700 dark:text-slate-200">
+                    Cerrar
+                  </Text>
+                </Pressable>
+              </View>
+              <Text className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                Crea las opciones que aparecerán al seleccionar «Otro» durante
+                el pase de asistencia.
+              </Text>
+            </View>
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator
+              contentContainerStyle={{ padding: 18, paddingBottom: 22 }}
+            >
+              <Text className="mb-2 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                Nombre de la opción
+              </Text>
+              <TextInput
+                value={nombreOpcionOtro}
+                onChangeText={setNombreOpcionOtro}
+                placeholder="Ej. Baloncesto, Fútbol, Enfermo..."
+                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                autoCapitalize="sentences"
+                autoCorrect
+                maxLength={60}
+                editable={!guardandoOpcionOtro}
+                className="min-h-12 rounded-xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+
+              <Pressable
+                onPress={() => void guardarOpcionOtro()}
+                disabled={guardandoOpcionOtro || !nombreOpcionOtro.trim()}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  opcionOtroEditandoId
+                    ? "Guardar cambios de la opción"
+                    : "Agregar opción"
+                }
+                className={`mt-3 min-h-12 items-center justify-center rounded-xl bg-blue-600 px-4 active:opacity-70 ${
+                  guardandoOpcionOtro || !nombreOpcionOtro.trim()
+                    ? "opacity-50"
+                    : ""
+                }`}
+              >
+                {guardandoOpcionOtro ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text className="font-bold text-white">
+                    {opcionOtroEditandoId
+                      ? "Guardar cambios"
+                      : "Agregar opción"}
+                  </Text>
+                )}
+              </Pressable>
+
+              {opcionOtroEditandoId ? (
+                <Pressable
+                  onPress={() => {
+                    setOpcionOtroEditandoId(null);
+                    setNombreOpcionOtro("");
+                  }}
+                  disabled={guardandoOpcionOtro}
+                  accessibilityRole="button"
+                  className="mt-2 min-h-10 items-center justify-center rounded-xl bg-slate-100 px-4 active:opacity-70 dark:bg-slate-800"
+                >
+                  <Text className="font-semibold text-slate-700 dark:text-slate-200">
+                    Cancelar edición
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <Text className="mb-3 mt-6 text-sm font-bold text-slate-800 dark:text-slate-100">
+                Opciones configuradas ({opcionesOtro.length})
+              </Text>
+
+              {opcionesOtro.length === 0 ? (
+                <View className="rounded-xl bg-slate-50 px-4 py-5 dark:bg-slate-800">
+                  <Text className="text-center text-sm text-slate-500 dark:text-slate-400">
+                    Todavía no has creado opciones. Agrega la primera arriba.
+                  </Text>
+                </View>
+              ) : (
+                opcionesOtro.map((opcion) => (
+                  <View
+                    key={opcion.id}
+                    className="mb-2 flex-row items-center justify-between rounded-xl border border-slate-200 px-3 py-3 dark:border-slate-700"
+                  >
+                    <Text
+                      numberOfLines={2}
+                      className="mr-2 flex-1 text-sm font-semibold text-slate-800 dark:text-slate-100"
+                    >
+                      {opcion.nombre}
+                    </Text>
+                    <View className="flex-row gap-2">
+                      <Pressable
+                        onPress={() => editarOpcionOtro(opcion)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Editar ${opcion.nombre}`}
+                        className="rounded-lg bg-blue-100 px-3 py-2 active:opacity-70 dark:bg-blue-950"
+                      >
+                        <Text className="text-xs font-bold text-blue-700 dark:text-blue-300">
+                          Editar
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => eliminarOpcionOtro(opcion)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Eliminar ${opcion.nombre}`}
+                        className="rounded-lg bg-red-100 px-3 py-2 active:opacity-70 dark:bg-red-950"
+                      >
+                        <Text className="text-xs font-bold text-red-700 dark:text-red-300">
+                          Eliminar
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* Ventana del pase de asistencia */}
       <Modal
         visible={paseAsistenciaVisible}
@@ -790,11 +1172,7 @@ export default function PantallaAsistencias() {
                   <View className="mt-3 items-center">
                     <Text className="text-xs text-slate-500 dark:text-slate-400">
                       Registro actual:{" "}
-                      {estadoAlumnoActual === "presente"
-                        ? "Asistió"
-                        : estadoAlumnoActual === "falta"
-                          ? "No asistió"
-                          : "Otro"}
+                      {obtenerEtiquetaEstado(estadoAlumnoActual)}
                     </Text>
                   </View>
                 ) : null}
@@ -811,47 +1189,101 @@ export default function PantallaAsistencias() {
                   </View>
                 ) : null}
 
-                <View className="mt-6 gap-3">
-                  <Pressable
-                    onPress={() => void registrarEstadoPase("presente")}
-                    disabled={guardandoPase}
-                    accessibilityRole="button"
-                    accessibilityLabel="Registrar que asistió"
-                    className={`min-h-14 items-center justify-center rounded-2xl bg-green-600 px-4 active:opacity-70 ${
-                      guardandoPase ? "opacity-50" : ""
-                    }`}
-                  >
-                    <Text className="text-base font-bold text-white">
-                      Asistió
+                {seleccionOtroVisible ? (
+                  <View className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/40">
+                    <Text className="mb-3 text-center text-sm font-bold text-amber-800 dark:text-amber-200">
+                      Selecciona la opción correspondiente
                     </Text>
-                  </Pressable>
 
-                  <Pressable
-                    onPress={() => void registrarEstadoPase("falta")}
-                    disabled={guardandoPase}
-                    accessibilityRole="button"
-                    accessibilityLabel="Registrar que no asistió"
-                    className={`min-h-14 items-center justify-center rounded-2xl bg-red-600 px-4 active:opacity-70 ${
-                      guardandoPase ? "opacity-50" : ""
-                    }`}
-                  >
-                    <Text className="text-base font-bold text-white">
-                      No asistió
-                    </Text>
-                  </Pressable>
+                    <ScrollView
+                      style={{ maxHeight: 220 }}
+                      nestedScrollEnabled
+                      showsVerticalScrollIndicator
+                    >
+                      {opcionesOtro.map((opcion) => (
+                        <Pressable
+                          key={opcion.id}
+                          onPress={() =>
+                            void registrarEstadoPase(`otro:${opcion.nombre}`)
+                          }
+                          disabled={guardandoPase}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Registrar ${opcion.nombre}`}
+                          className="mb-2 min-h-12 items-center justify-center rounded-xl bg-white px-3 py-3 active:opacity-70 dark:bg-slate-800"
+                        >
+                          <Text className="text-center font-semibold text-slate-800 dark:text-slate-100">
+                            {opcion.nombre}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
 
-                  <Pressable
-                    onPress={() => void registrarEstadoPase("otro")}
-                    disabled={guardandoPase}
-                    accessibilityRole="button"
-                    accessibilityLabel="Registrar otro estado de asistencia"
-                    className={`min-h-14 items-center justify-center rounded-2xl bg-amber-500 px-4 active:opacity-70 ${
-                      guardandoPase ? "opacity-50" : ""
-                    }`}
-                  >
-                    <Text className="text-base font-bold text-white">Otro</Text>
-                  </Pressable>
-                </View>
+                    <Pressable
+                      onPress={() => setSeleccionOtroVisible(false)}
+                      disabled={guardandoPase}
+                      accessibilityRole="button"
+                      className="mt-1 min-h-11 items-center justify-center rounded-xl bg-slate-200 px-3 active:opacity-70 dark:bg-slate-700"
+                    >
+                      <Text className="font-bold text-slate-800 dark:text-white">
+                        Cancelar
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View className="mt-6 gap-3">
+                    <Pressable
+                      onPress={() => void registrarEstadoPase("presente")}
+                      disabled={guardandoPase}
+                      accessibilityRole="button"
+                      accessibilityLabel="Registrar que asistió"
+                      className={`min-h-14 items-center justify-center rounded-2xl bg-green-600 px-4 active:opacity-70 ${
+                        guardandoPase ? "opacity-50" : ""
+                      }`}
+                    >
+                      <Text className="text-base font-bold text-white">
+                        Asistió
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => void registrarEstadoPase("falta")}
+                      disabled={guardandoPase}
+                      accessibilityRole="button"
+                      accessibilityLabel="Registrar que no asistió"
+                      className={`min-h-14 items-center justify-center rounded-2xl bg-red-600 px-4 active:opacity-70 ${
+                        guardandoPase ? "opacity-50" : ""
+                      }`}
+                    >
+                      <Text className="text-base font-bold text-white">
+                        No asistió
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => {
+                        if (opcionesOtro.length === 0) {
+                          Alert.alert(
+                            "No hay opciones definidas",
+                            "Cierra el pase de asistencia y utiliza el botón «Definir Otro» para crear opciones como Baloncesto, Fútbol o Enfermo.",
+                          );
+                          return;
+                        }
+
+                        setSeleccionOtroVisible(true);
+                      }}
+                      disabled={guardandoPase}
+                      accessibilityRole="button"
+                      accessibilityLabel="Seleccionar una opción de Otro"
+                      className={`min-h-14 items-center justify-center rounded-2xl bg-amber-500 px-4 active:opacity-70 ${
+                        guardandoPase ? "opacity-50" : ""
+                      }`}
+                    >
+                      <Text className="text-base font-bold text-white">
+                        Otro
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
 
                 <View className="mt-4 flex-row gap-3">
                   <Pressable
@@ -992,80 +1424,104 @@ export default function PantallaAsistencias() {
             </Pressable>
           </View>
 
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            className="mt-2 max-h-16 flex-grow-0"
-            contentContainerStyle={{ paddingRight: 4 }}
-          >
-            {diasMes.map((fecha) => {
-              const fechaTexto = formatearFechaBaseDatos(fecha);
-              const seleccionada = fechaTexto === fechaSeleccionadaTexto;
-              const hoy = new Date();
-              const esHoy =
-                fecha.getFullYear() === hoy.getFullYear() &&
-                fecha.getMonth() === hoy.getMonth() &&
-                fecha.getDate() === hoy.getDate();
-
-              return (
-                <Pressable
-                  key={fechaTexto}
-                  onPress={() => seleccionarDia(fecha)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Seleccionar ${formatearFechaLarga(fecha)}`}
-                  className={`mr-2 min-w-14 items-center justify-center rounded-xl border px-3 py-2 active:opacity-70 ${
-                    seleccionada
-                      ? "border-blue-500 bg-blue-600 dark:border-blue-400 dark:bg-blue-500"
-                      : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
-                  }`}
+          <View className="mt-2 rounded-2xl border border-slate-200 bg-white px-2 pb-2 pt-3 dark:border-slate-700 dark:bg-slate-900">
+            <View className="flex-row">
+              {DIAS_SEMANA.map((dia) => (
+                <View
+                  key={dia}
+                  style={{ width: "14.2857%" }}
+                  className="items-center justify-center pb-2"
                 >
-                  <Text
-                    className={`text-[10px] font-semibold ${
-                      seleccionada
-                        ? "text-blue-100"
-                        : "text-slate-500 dark:text-slate-400"
-                    }`}
-                  >
-                    {DIAS_SEMANA[fecha.getDay()].slice(0, 3)}
+                  <Text className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                    {dia.slice(0, 3)}
                   </Text>
-                  <Text
-                    className={`text-base font-bold ${
-                      seleccionada
-                        ? "text-white"
-                        : "text-slate-800 dark:text-slate-100"
-                    }`}
-                  >
-                    {fecha.getDate()}
-                  </Text>
-                  {esHoy ? (
-                    <Text
-                      className={`text-[9px] font-bold ${
-                        seleccionada
-                          ? "text-blue-100"
-                          : "text-blue-600 dark:text-blue-400"
-                      }`}
-                    >
-                      Hoy
-                    </Text>
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+                </View>
+              ))}
+            </View>
 
-          <Pressable
-            onPress={abrirPaseAsistencia}
-            disabled={cargando || alumnos.length === 0}
-            accessibilityRole="button"
-            accessibilityLabel="Pasar asistencia del día seleccionado"
-            className={`mt-3 min-h-12 items-center justify-center rounded-2xl bg-green-600 px-4 active:opacity-70 ${
-              cargando || alumnos.length === 0 ? "opacity-50" : ""
-            }`}
-          >
-            <Text className="text-base font-bold text-white">
-              Pasar asistencia
-            </Text>
-          </Pressable>
+            {semanasMes.map((semana, indiceSemana) => (
+              <View key={`semana-${indiceSemana}`} className="flex-row">
+                {semana.map((fecha, indiceDia) => {
+                  if (!fecha) {
+                    return (
+                      <View
+                        key={`vacio-${indiceSemana}-${indiceDia}`}
+                        style={{ width: "14.2857%", minHeight: 35 }}
+                      />
+                    );
+                  }
+
+                  const fechaTexto = formatearFechaBaseDatos(fecha);
+                  const seleccionada = fechaTexto === fechaSeleccionadaTexto;
+                  const hoy = new Date();
+                  const esHoy =
+                    fecha.getFullYear() === hoy.getFullYear() &&
+                    fecha.getMonth() === hoy.getMonth() &&
+                    fecha.getDate() === hoy.getDate();
+
+                  return (
+                    <Pressable
+                      key={fechaTexto}
+                      onPress={() => seleccionarDia(fecha)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Seleccionar ${formatearFechaLarga(fecha)}`}
+                      style={{ width: "14.2857%", minHeight: 35 }}
+                      className="items-center justify-center px-1 py-1 active:opacity-70"
+                    >
+                      <View
+                        className={`h-8 w-8 items-center justify-center rounded-full ${
+                          seleccionada
+                            ? "bg-blue-600 dark:bg-blue-500"
+                            : esHoy
+                              ? "border border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-950"
+                              : ""
+                        }`}
+                      >
+                        <Text
+                          className={`text-sm font-bold ${
+                            seleccionada
+                              ? "text-white"
+                              : esHoy
+                                ? "text-blue-700 dark:text-blue-300"
+                                : "text-slate-800 dark:text-slate-100"
+                          }`}
+                        >
+                          {fecha.getDate()}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+
+          <View className="mt-3 flex-row gap-2">
+            <Pressable
+              onPress={abrirPaseAsistencia}
+              disabled={cargando || alumnos.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Pasar asistencia del día seleccionado"
+              className={`min-h-12 flex-1 items-center justify-center rounded-2xl bg-green-600 px-2 active:opacity-70 ${
+                cargando || alumnos.length === 0 ? "opacity-50" : ""
+              }`}
+            >
+              <Text className="text-center text-sm font-bold text-white">
+                Pasar asistencia
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={abrirDefinirOtro}
+              accessibilityRole="button"
+              accessibilityLabel="Definir las opciones personalizadas de Otro"
+              className="min-h-12 flex-1 items-center justify-center rounded-2xl border border-amber-400 bg-amber-50 px-2 active:opacity-70 dark:border-amber-700 dark:bg-amber-950/40"
+            >
+              <Text className="text-center text-sm font-bold text-amber-800 dark:text-amber-200">
+                Definir Otro
+              </Text>
+            </Pressable>
+          </View>
 
           {/* Búsqueda de alumnos */}
           <TextInput
@@ -1083,14 +1539,14 @@ export default function PantallaAsistencias() {
           {/* Leyenda de los estados */}
           <View className="mt-3 rounded-xl bg-blue-50 px-3 py-3 dark:bg-slate-900">
             <Text className="text-center text-xs text-slate-600 dark:text-slate-300">
-              ✓ Asistió · ✕ No asistió · OTR Otro · — Sin registro
+              ✓ Asistió · ✕ No asistió · Otro: opción definida · — Sin registro
             </Text>
             <Text className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
               {formatearFechaLarga(fechaSeleccionada)}
             </Text>
           </View>
 
-          {/* Tabla mensual */}
+          {/* Registros del día seleccionado */}
           <View className="mt-4 flex-1">
             {cargando ? (
               <View className="flex-1 items-center justify-center">
@@ -1132,7 +1588,7 @@ export default function PantallaAsistencias() {
                   }}
                   className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
                 >
-                  {/* Encabezados de la tabla */}
+                  {/* Encabezados de la tabla: únicamente el día seleccionado */}
                   <View className="flex-row bg-blue-50 dark:bg-slate-800">
                     <View
                       style={{ width: ANCHO_NUMERO }}
@@ -1152,43 +1608,21 @@ export default function PantallaAsistencias() {
                       </Text>
                     </View>
 
-                    {diasMes.map((fecha) => {
-                      const fechaTexto = formatearFechaBaseDatos(fecha);
-                      const seleccionada =
-                        fechaTexto === fechaSeleccionadaTexto;
-
-                      return (
-                        <View
-                          key={fechaTexto}
-                          style={{ width: ANCHO_DIA }}
-                          className={`items-center justify-center border-r border-slate-200 px-1 py-2 dark:border-slate-700 ${
-                            seleccionada ? "bg-blue-100 dark:bg-blue-950" : ""
-                          }`}
-                        >
-                          <Text
-                            className={`text-center text-[10px] font-bold ${
-                              seleccionada
-                                ? "text-blue-700 dark:text-blue-300"
-                                : "text-slate-500 dark:text-slate-400"
-                            }`}
-                          >
-                            {DIAS_SEMANA[fecha.getDay()].slice(0, 3)}
-                          </Text>
-                          <Text
-                            className={`mt-1 text-base font-bold ${
-                              seleccionada
-                                ? "text-blue-700 dark:text-blue-300"
-                                : "text-black dark:text-white"
-                            }`}
-                          >
-                            {fecha.getDate()}
-                          </Text>
-                        </View>
-                      );
-                    })}
+                    <View
+                      style={{ width: ANCHO_ESTADO }}
+                      className="items-center justify-center px-2 py-2"
+                    >
+                      <Text className="text-center text-xs font-bold text-blue-700 dark:text-blue-300">
+                        {obtenerNombreDia(fechaSeleccionada).slice(0, 3)}{" "}
+                        {fechaSeleccionada.getDate()}
+                      </Text>
+                      <Text className="mt-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        {MESES[fechaSeleccionada.getMonth()]} · Asistencia
+                      </Text>
+                    </View>
                   </View>
 
-                  {/* Filas de alumnos; las celdas solo muestran el estado guardado */}
+                  {/* Cada fila muestra el registro del alumno para la fecha seleccionada */}
                   <ScrollView
                     nestedScrollEnabled
                     showsVerticalScrollIndicator
@@ -1197,6 +1631,11 @@ export default function PantallaAsistencias() {
                     {alumnosFiltrados.map((alumno, indiceFiltrado) => {
                       const numeroAlumno =
                         numeroPorAlumno.get(alumno.id) ?? indiceFiltrado + 1;
+                      const clave = crearClaveAsistencia(
+                        alumno.id,
+                        fechaSeleccionadaTexto,
+                      );
+                      const estado = asistencias[clave];
 
                       return (
                         <View
@@ -1232,59 +1671,51 @@ export default function PantallaAsistencias() {
                             </Text>
                           </View>
 
-                          {diasMes.map((fecha) => {
-                            const fechaTexto = formatearFechaBaseDatos(fecha);
-                            const clave = crearClaveAsistencia(
-                              alumno.id,
-                              fechaTexto,
-                            );
-                            const estado = asistencias[clave];
-                            const seleccionada =
-                              fechaTexto === fechaSeleccionadaTexto;
-
-                            return (
-                              <View
-                                key={clave}
-                                style={{
-                                  width: ANCHO_DIA,
-                                  minHeight: 64,
-                                }}
-                                className={`items-center justify-center border-r border-slate-200 dark:border-slate-700 ${
-                                  seleccionada
-                                    ? "bg-blue-50/70 dark:bg-blue-950/30"
-                                    : ""
-                                }`}
-                              >
-                                {estado === "presente" ? (
-                                  <View className="h-9 w-9 items-center justify-center rounded-lg bg-green-50 dark:bg-green-950">
-                                    <FontAwesomeIcon
-                                      icon={faCheck}
-                                      size={20}
-                                      color="#16a34a"
-                                    />
-                                  </View>
-                                ) : estado === "falta" ? (
-                                  <View className="h-9 w-9 items-center justify-center rounded-lg bg-red-50 dark:bg-red-950">
-                                    <FontAwesomeIcon
-                                      icon={faXmark}
-                                      size={20}
-                                      color="#dc2626"
-                                    />
-                                  </View>
-                                ) : estado === "otro" ? (
-                                  <View className="h-9 w-9 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950">
-                                    <Text className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
-                                      OTR
-                                    </Text>
-                                  </View>
-                                ) : (
-                                  <Text className="text-lg font-medium text-slate-300 dark:text-slate-600">
-                                    —
-                                  </Text>
-                                )}
+                          <View
+                            style={{
+                              width: ANCHO_ESTADO,
+                              minHeight: 64,
+                            }}
+                            className="items-center justify-center px-2 py-2"
+                          >
+                            {estado === "presente" ? (
+                              <View className="flex-row items-center gap-2 rounded-lg bg-green-50 px-3 py-2 dark:bg-green-950">
+                                <FontAwesomeIcon
+                                  icon={faCheck}
+                                  size={17}
+                                  color="#16a34a"
+                                />
+                                <Text className="text-xs font-bold text-green-700 dark:text-green-300">
+                                  Asistió
+                                </Text>
                               </View>
-                            );
-                          })}
+                            ) : estado === "falta" ? (
+                              <View className="flex-row items-center gap-2 rounded-lg bg-red-50 px-3 py-2 dark:bg-red-950">
+                                <FontAwesomeIcon
+                                  icon={faXmark}
+                                  size={17}
+                                  color="#dc2626"
+                                />
+                                <Text className="text-xs font-bold text-red-700 dark:text-red-300">
+                                  No asistió
+                                </Text>
+                              </View>
+                            ) : estado === "otro" ||
+                              estado?.startsWith("otro:") ? (
+                              <View className="max-w-full rounded-lg bg-amber-50 px-2 py-2 dark:bg-amber-950">
+                                <Text
+                                  numberOfLines={2}
+                                  className="text-center text-xs font-bold text-amber-800 dark:text-amber-200"
+                                >
+                                  {obtenerEtiquetaEstado(estado)}
+                                </Text>
+                              </View>
+                            ) : (
+                              <Text className="text-lg font-medium text-slate-300 dark:text-slate-600">
+                                —
+                              </Text>
+                            )}
+                          </View>
                         </View>
                       );
                     })}
