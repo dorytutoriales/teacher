@@ -440,6 +440,38 @@ export const obtenerSalidaAbiertaAlumno = async (
 };
 
 /*
+ * Obtiene a todos los alumnos que siguen fuera del salón.
+ * La consulta usa la base de datos para mostrar el estado real,
+ * incluso después de cerrar y volver a abrir la aplicación.
+ */
+export const obtenerSalidasAbiertas = async (idClase: string) => {
+  const db = await asegurarEsquemaSalidas();
+
+  return ejecutarConTiempoMaximo(
+    db.getAllAsync<RegistroSalida>(
+      `
+        SELECT
+          id,
+          clase_id,
+          alumno_id,
+          alumno_nombre,
+          permiso_id,
+          permiso_nombre,
+          fecha_salida,
+          fecha_regreso,
+          estado
+        FROM registros_salidas
+        WHERE clase_id = ?
+          AND fecha_regreso IS NULL
+        ORDER BY fecha_salida ASC, id ASC;
+      `,
+      [idClase],
+    ),
+    10000,
+  );
+};
+
+/*
  * Obtiene la posición de un alumno en la fila de espera.
  */
 export const obtenerSolicitudEsperaAlumno = async (
@@ -483,6 +515,90 @@ export const obtenerSolicitudEsperaAlumno = async (
     ),
     10000,
   );
+};
+
+/*
+ * Actualiza una solicitud que ya está en la fila.
+ * La fecha de solicitud no se modifica, para conservar su turno FIFO.
+ */
+export const actualizarSolicitudEspera = async (
+  idClase: string,
+  idSolicitud: string,
+  datos: {
+    alumnoNombre: string;
+    permisoId: string;
+    permisoNombre: string;
+  },
+) => {
+  const db = await asegurarEsquemaSalidas();
+
+  await ejecutarMutacionSerializada(async () => {
+    await db.withTransactionAsync(async () => {
+      const permiso = await db.getFirstAsync<{
+        id: string;
+        nombre: string;
+      }>(
+        `
+          SELECT id, nombre
+          FROM permisos_salida
+          WHERE id = ?
+            AND clase_id = ?
+            AND activo = 1
+          LIMIT 1;
+        `,
+        [datos.permisoId, idClase],
+      );
+
+      if (!permiso) {
+        throw new Error("El permiso seleccionado no existe o está inactivo.");
+      }
+
+      const actualizacion = await db.runAsync(
+        `
+          UPDATE fila_espera_salidas
+          SET
+            alumno_nombre = ?,
+            permiso_id = ?,
+            permiso_nombre = ?
+          WHERE id = ?
+            AND clase_id = ?;
+        `,
+        [
+          datos.alumnoNombre.trim(),
+          permiso.id,
+          permiso.nombre,
+          idSolicitud,
+          idClase,
+        ],
+      );
+
+      if (actualizacion.changes === 0) {
+        throw new Error("La solicitud ya no existe en la fila de espera.");
+      }
+    });
+  });
+};
+
+/*
+ * Elimina una solicitud de la fila de espera.
+ * Las posiciones restantes se recalculan automáticamente al consultarlas.
+ */
+export const eliminarSolicitudEspera = async (
+  idClase: string,
+  idSolicitud: string,
+) => {
+  const db = await asegurarEsquemaSalidas();
+
+  await ejecutarMutacionSerializada(async () => {
+    await db.runAsync(
+      `
+        DELETE FROM fila_espera_salidas
+        WHERE id = ?
+          AND clase_id = ?;
+      `,
+      [idSolicitud, idClase],
+    );
+  });
 };
 
 /*
@@ -567,6 +683,31 @@ export const registrarEscaneoSalida = async (datos: {
         `,
         [datos.idClase, datos.idAlumno],
       );
+
+      /*
+       * Si el alumno ya estaba esperando, se actualizan sus datos
+       * con el QR del permiso recién escaneado, sin cambiar su posición.
+       */
+      if (solicitudExistente) {
+        await db.runAsync(
+          `
+            UPDATE fila_espera_salidas
+            SET
+              alumno_nombre = ?,
+              permiso_id = ?,
+              permiso_nombre = ?
+            WHERE id = ?
+              AND clase_id = ?;
+          `,
+          [
+            datos.nombreAlumno,
+            permiso.id,
+            permiso.nombre,
+            solicitudExistente.id,
+            datos.idClase,
+          ],
+        );
+      }
 
       // Comprueba quién ocupa el primer lugar de la fila.
       const primeraSolicitud = await obtenerSiguienteSolicitud(

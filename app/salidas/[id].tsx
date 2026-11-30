@@ -1,13 +1,16 @@
 import {
   actualizarRegistroSalida,
+  actualizarSolicitudEspera,
   asegurarEsquemaSalidas,
   eliminarPermisoSalida,
   eliminarRegistroSalida,
+  eliminarSolicitudEspera,
   guardarPermisoSalida,
   obtenerFilaEspera,
   obtenerPermisosSalida,
   obtenerRegistrosSalidas,
   obtenerSalidaAbiertaAlumno,
+  obtenerSalidasAbiertas,
   obtenerSolicitudEsperaAlumno,
   registrarEscaneoSalida,
   registrarRegresoSalida,
@@ -373,6 +376,15 @@ export default function PantallaSalidas() {
   const [descripcionPermiso, setDescripcionPermiso] = useState("");
   const [guardandoPermiso, setGuardandoPermiso] = useState(false);
 
+  const [mostrarModalSolicitudEspera, setMostrarModalSolicitudEspera] =
+    useState(false);
+  const [solicitudEditando, setSolicitudEditando] =
+    useState<SolicitudEspera | null>(null);
+  const [nombreAlumnoEspera, setNombreAlumnoEspera] = useState("");
+  const [permisoEsperaId, setPermisoEsperaId] = useState("");
+  const [guardandoSolicitudEspera, setGuardandoSolicitudEspera] =
+    useState(false);
+
   const [mostrarModalQR, setMostrarModalQR] = useState(false);
   const [permisosModalQR, setPermisosModalQR] = useState<PermisoSalida[]>([]);
   const [modoTodosQR, setModoTodosQR] = useState(false);
@@ -392,6 +404,10 @@ export default function PantallaSalidas() {
   const inicioAutomaticoRef = useRef(false);
   const temporizadorEscaneoRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
+  );
+
+  const alumnosFuera = registros.filter(
+    (registro) => registro.fecha_regreso === null,
   );
 
   const cargarPermisos = useCallback(async () => {
@@ -631,18 +647,40 @@ export default function PantallaSalidas() {
             }
           }
 
-          const solicitudEspera = await obtenerSolicitudEsperaAlumno(
-            idClase,
-            alumno.id,
-          );
+          const [solicitudEspera, alumnosActualmenteFuera] = await Promise.all([
+            obtenerSolicitudEsperaAlumno(idClase, alumno.id),
+            obtenerSalidasAbiertas(idClase),
+          ]);
+
+          const nombresAlumnosFuera = alumnosActualmenteFuera
+            .map((registro) => registro.alumno_nombre)
+            .join(", ");
+
           reproducirResultado(true);
           setAlumnoEscaneado(alumno);
           setEtapaEscaneo("permiso");
-          setMensajeEscaneo(
-            solicitudEspera
-              ? `Alumno identificado: ${alumno.nombre}. Ya está en la fila de espera, posición ${solicitudEspera.posicion}. Escanea el permiso para confirmar el intento de salida.`
-              : `Alumno identificado: ${alumno.nombre}. Ahora escanea el código QR del permiso para salir del salón.`,
-          );
+
+          if (solicitudEspera) {
+            setMensajeEscaneo(
+              `Alumno identificado: ${alumno.nombre}. Ya está en la fila de espera, posición ${solicitudEspera.posicion}. ${
+                nombresAlumnosFuera
+                  ? `Actualmente fuera del salón: ${nombresAlumnosFuera}. `
+                  : ""
+              }Escanea el permiso para comprobar si ya puede salir.`,
+            );
+          } else if (alumnosActualmenteFuera.length > 0) {
+            setMensajeEscaneo(
+              `${
+                alumnosActualmenteFuera.length === 1
+                  ? "Otro alumno ya salió del salón"
+                  : "Otros alumnos ya salieron del salón"
+              }: ${nombresAlumnosFuera}. ${alumno.nombre}, espera tu turno. Escanea el QR del permiso para registrar tu solicitud y comprobar si existe un lugar disponible.`,
+            );
+          } else {
+            setMensajeEscaneo(
+              `Alumno identificado: ${alumno.nombre}. No hay alumnos fuera del salón. Ahora escanea el código QR del permiso para registrar la salida.`,
+            );
+          }
           return;
         }
 
@@ -690,8 +728,17 @@ export default function PantallaSalidas() {
 
         if (resultado.tipo === "espera") {
           reproducirAvisoEspera();
+          const alumnosActualmenteFuera = await obtenerSalidasAbiertas(idClase);
+          const nombresAlumnosFuera = alumnosActualmenteFuera
+            .map((registro) => registro.alumno_nombre)
+            .join(", ");
+
           setMensajeEscaneo(
-            `No puedes salir del salón porque otro alumno salió, espera tu turno. Tu posición en la fila de espera es ${resultado.posicion}.`,
+            `No puedes salir todavía. ${
+              nombresAlumnosFuera
+                ? `Actualmente fuera del salón: ${nombresAlumnosFuera}. `
+                : "Hay otro alumno que tiene el turno de salida. "
+            }Espera tu turno. Tu posición en la fila es ${resultado.posicion}.`,
           );
         } else if (resultado.tipo === "ya_fuera") {
           reproducirResultado(false);
@@ -821,6 +868,103 @@ export default function PantallaSalidas() {
               } catch (error) {
                 console.error("Error al eliminar el permiso:", error);
                 Alert.alert("Error", "No fue posible eliminar el permiso.");
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const abrirEdicionSolicitudEspera = (solicitud: SolicitudEspera) => {
+    setSolicitudEditando(solicitud);
+    setNombreAlumnoEspera(solicitud.alumno_nombre);
+    const permisoActual = permisos.find(
+      (permiso) => permiso.id === solicitud.permiso_id,
+    );
+    setPermisoEsperaId(permisoActual?.id ?? permisos[0]?.id ?? "");
+    setMostrarModalSolicitudEspera(true);
+  };
+
+  const cerrarModalSolicitudEspera = () => {
+    if (guardandoSolicitudEspera) {
+      return;
+    }
+
+    setMostrarModalSolicitudEspera(false);
+    setSolicitudEditando(null);
+    setNombreAlumnoEspera("");
+    setPermisoEsperaId("");
+  };
+
+  const guardarCambiosSolicitudEspera = async () => {
+    if (!solicitudEditando) {
+      return;
+    }
+
+    const nombre = nombreAlumnoEspera.trim();
+    const permisoSeleccionado = permisos.find(
+      (permiso) => permiso.id === permisoEsperaId,
+    );
+
+    if (!nombre) {
+      Alert.alert("Falta el nombre", "Escribe el nombre del alumno.");
+      return;
+    }
+
+    if (!permisoSeleccionado) {
+      Alert.alert(
+        "Falta el permiso",
+        "Selecciona un permiso activo para esta solicitud.",
+      );
+      return;
+    }
+
+    setGuardandoSolicitudEspera(true);
+
+    try {
+      await actualizarSolicitudEspera(idClase, solicitudEditando.id, {
+        alumnoNombre: nombre,
+        permisoId: permisoSeleccionado.id,
+        permisoNombre: permisoSeleccionado.nombre,
+      });
+
+      await cargarHistorial();
+      setMostrarModalSolicitudEspera(false);
+      setSolicitudEditando(null);
+      setNombreAlumnoEspera("");
+      setPermisoEsperaId("");
+    } catch (error) {
+      console.error("Error al editar la solicitud de espera:", error);
+      Alert.alert("Error", "No fue posible actualizar al alumno en la fila.");
+    } finally {
+      setGuardandoSolicitudEspera(false);
+    }
+  };
+
+  const confirmarEliminarSolicitudEspera = (solicitud: SolicitudEspera) => {
+    Alert.alert(
+      "Eliminar de la fila de espera",
+      `¿Deseas quitar a ${solicitud.alumno_nombre} de la fila de espera?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              try {
+                await eliminarSolicitudEspera(idClase, solicitud.id);
+                await cargarHistorial();
+              } catch (error) {
+                console.error(
+                  "Error al eliminar la solicitud de espera:",
+                  error,
+                );
+                Alert.alert(
+                  "Error",
+                  "No fue posible eliminar al alumno de la fila de espera.",
+                );
               }
             })();
           },
@@ -1272,11 +1416,78 @@ export default function PantallaSalidas() {
 
             <View className="mt-8">
               <Text className="text-lg font-extrabold text-black dark:text-white">
+                Alumnos fuera del salón
+              </Text>
+              <Text className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Esta lista se conserva al cerrar la pantalla o la aplicación.
+              </Text>
+
+              {cargandoRegistros ? (
+                <ActivityIndicator
+                  color="#2563eb"
+                  size="small"
+                  style={{ marginTop: 16 }}
+                />
+              ) : alumnosFuera.length === 0 ? (
+                <View className="mt-3 rounded-xl border border-dashed border-slate-300 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+                  <Text className="text-center text-sm text-slate-500 dark:text-slate-400">
+                    No hay alumnos fuera del salón en este momento.
+                  </Text>
+                </View>
+              ) : (
+                <View className="mt-3 gap-2">
+                  {alumnosFuera
+                    .slice()
+                    .sort(
+                      (a, b) =>
+                        new Date(a.fecha_salida).getTime() -
+                        new Date(b.fecha_salida).getTime(),
+                    )
+                    .map((registro) => (
+                      <View
+                        key={registro.id}
+                        className="rounded-xl border border-red-200 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950"
+                      >
+                        <View className="flex-row items-center justify-between">
+                          <Text className="flex-1 text-sm font-extrabold text-red-900 dark:text-red-100">
+                            {registro.alumno_nombre}
+                          </Text>
+                          <Text className="ml-2 rounded-full bg-red-200 px-2 py-1 text-[10px] font-extrabold text-red-800 dark:bg-red-900 dark:text-red-100">
+                            FUERA
+                          </Text>
+                        </View>
+                        <Text className="mt-1 text-xs text-red-800 dark:text-red-200">
+                          Permiso: {registro.permiso_nombre}
+                        </Text>
+                        <Text className="mt-1 text-xs text-red-700 dark:text-red-300">
+                          Salió: {formatearHoraRegistro(registro.fecha_salida)}
+                        </Text>
+                      </View>
+                    ))}
+                </View>
+              )}
+            </View>
+
+            <View className="mt-8">
+              <Text className="text-lg font-extrabold text-black dark:text-white">
                 Fila de espera
               </Text>
               <Text className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                 Los alumnos aparecen en el orden en que solicitaron salir.
               </Text>
+              {!cargandoRegistros && filaEspera.length > 0 ? (
+                <View className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950">
+                  <Text className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200">
+                    SIGUIENTE EN TURNO
+                  </Text>
+                  <Text className="mt-1 text-base font-extrabold text-emerald-950 dark:text-emerald-100">
+                    {filaEspera[0].alumno_nombre}
+                  </Text>
+                  <Text className="mt-1 text-xs text-emerald-800 dark:text-emerald-200">
+                    Permiso: {filaEspera[0].permiso_nombre}
+                  </Text>
+                </View>
+              ) : null}
               {cargandoRegistros ? (
                 <ActivityIndicator
                   color="#2563eb"
@@ -1308,6 +1519,28 @@ export default function PantallaSalidas() {
                         {formatearFechaRegistro(solicitud.fecha_solicitud)} ·{" "}
                         {formatearHoraRegistro(solicitud.fecha_solicitud)}
                       </Text>
+                      <View className="mt-3 flex-row gap-2">
+                        <Pressable
+                          onPress={() => abrirEdicionSolicitudEspera(solicitud)}
+                          accessibilityRole="button"
+                          className="min-h-9 flex-1 items-center justify-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
+                        >
+                          <Text className="text-xs font-bold text-white">
+                            Editar
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() =>
+                            confirmarEliminarSolicitudEspera(solicitud)
+                          }
+                          accessibilityRole="button"
+                          className="min-h-9 flex-1 items-center justify-center rounded-lg bg-red-600 px-3 py-2 active:opacity-70"
+                        >
+                          <Text className="text-xs font-bold text-white">
+                            Eliminar
+                          </Text>
+                        </Pressable>
+                      </View>
                     </View>
                   ))}
                 </View>
@@ -1390,6 +1623,173 @@ export default function PantallaSalidas() {
           </View>
         </ScrollView>
       </SafeAreaView>
+
+      <Modal
+        visible={mostrarModalSolicitudEspera}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={cerrarModalSolicitudEspera}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 18,
+            backgroundColor: "rgba(0,0,0,0.60)",
+          }}
+        >
+          <View
+            style={{
+              maxHeight: "88%",
+              borderRadius: 20,
+              backgroundColor: colorFondo,
+              padding: 19,
+            }}
+          >
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text
+                style={{
+                  color: colorTexto,
+                  fontSize: 20,
+                  fontWeight: "800",
+                  textAlign: "center",
+                }}
+              >
+                Editar alumno en fila de espera
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 15,
+                  marginBottom: 6,
+                  color: colorTexto,
+                  fontSize: 13,
+                  fontWeight: "700",
+                }}
+              >
+                Nombre del alumno
+              </Text>
+              <TextInput
+                value={nombreAlumnoEspera}
+                onChangeText={setNombreAlumnoEspera}
+                maxLength={150}
+                placeholder="Nombre del alumno"
+                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: colorBorde,
+                  borderRadius: 10,
+                  backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                  color: colorTexto,
+                  paddingHorizontal: 11,
+                }}
+              />
+
+              <Text
+                style={{
+                  marginTop: 14,
+                  marginBottom: 7,
+                  color: colorTexto,
+                  fontSize: 13,
+                  fontWeight: "700",
+                }}
+              >
+                Permiso solicitado
+              </Text>
+
+              <View style={{ gap: 8 }}>
+                {permisos.map((permiso) => {
+                  const seleccionado = permisoEsperaId === permiso.id;
+
+                  return (
+                    <Pressable
+                      key={permiso.id}
+                      onPress={() => setPermisoEsperaId(permiso.id)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: seleccionado }}
+                      style={{
+                        minHeight: 44,
+                        borderWidth: 1,
+                        borderColor: seleccionado ? "#2563eb" : colorBorde,
+                        borderRadius: 10,
+                        backgroundColor: seleccionado
+                          ? modoOscuro
+                            ? "#1e3a8a"
+                            : "#eff6ff"
+                          : modoOscuro
+                            ? "#1e293b"
+                            : "#ffffff",
+                        paddingHorizontal: 11,
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: seleccionado
+                            ? modoOscuro
+                              ? "#dbeafe"
+                              : "#1d4ed8"
+                            : colorTexto,
+                          fontSize: 13,
+                          fontWeight: "700",
+                        }}
+                      >
+                        {permiso.nombre}
+                        {permiso.es_urgencia === 1 ? " · Urgencia" : ""}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text
+                style={{
+                  marginTop: 10,
+                  color: colorSecundario,
+                  fontSize: 11,
+                  lineHeight: 16,
+                }}
+              >
+                La posición del alumno en la fila se conservará. El código QR
+                seguirá vinculado al alumno original.
+              </Text>
+
+              <Pressable
+                onPress={() => void guardarCambiosSolicitudEspera()}
+                disabled={guardandoSolicitudEspera}
+                className="mt-5 min-h-12 items-center justify-center rounded-xl bg-blue-600 px-4 py-3 active:opacity-70"
+                style={{ opacity: guardandoSolicitudEspera ? 0.6 : 1 }}
+              >
+                {guardandoSolicitudEspera ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text className="text-sm font-extrabold text-white">
+                    Guardar cambios
+                  </Text>
+                )}
+              </Pressable>
+
+              <Pressable
+                onPress={cerrarModalSolicitudEspera}
+                disabled={guardandoSolicitudEspera}
+                className="mt-2 min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 dark:border-slate-600"
+              >
+                <Text
+                  style={{
+                    color: colorTexto,
+                    fontSize: 14,
+                    fontWeight: "700",
+                  }}
+                >
+                  Cancelar
+                </Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={mostrarModalRegistro}
