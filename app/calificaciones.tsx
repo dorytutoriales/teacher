@@ -9,9 +9,13 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import * as Crypto from "expo-crypto";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Print from "expo-print";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
+import QRCode from "qrcode";
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -24,6 +28,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import Svg, { Path, Rect } from "react-native-svg";
 
 type ParametrosCalificaciones = {
   id?: string | string[];
@@ -88,6 +93,9 @@ type ValorTrabajoTotalConfigurando = {
   nombre: string;
   valor: string;
 };
+
+type PasoGeneracionQR = "tipo" | "seleccion" | "exportar";
+type FormatoExportacionQR = "pdf" | "word" | "imagen";
 
 const ANCHO_NUMERO = 55;
 const ANCHO_NOMBRE = 200;
@@ -330,6 +338,223 @@ const obtenerDescripcionTipoEvaluacion = (trabajo: TrabajoCalificacion) => {
   return `${minimo}-${maximo}`;
 };
 
+type CodigoQRVisualProps = {
+  value: string;
+  size?: number;
+};
+
+const crearMatrizCodigoQR = (valor: string) => {
+  const codigo = QRCode.create(valor, {
+    errorCorrectionLevel: "M",
+  });
+  const tamano = codigo.modules.size;
+  const datos = codigo.modules.data;
+  let ruta = "";
+
+  for (let fila = 0; fila < tamano; fila += 1) {
+    for (let columna = 0; columna < tamano; columna += 1) {
+      if (datos[fila * tamano + columna]) {
+        ruta += `M${columna + 4} ${fila + 4}h1v1h-1z`;
+      }
+    }
+  }
+
+  return {
+    viewBoxSize: tamano + 8,
+    path: ruta,
+  };
+};
+
+function CodigoQRVisual({ value, size = 116 }: CodigoQRVisualProps) {
+  const matriz = useMemo(() => crearMatrizCodigoQR(value), [value]);
+
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox={`0 0 ${matriz.viewBoxSize} ${matriz.viewBoxSize}`}
+    >
+      <Rect
+        x={0}
+        y={0}
+        width={matriz.viewBoxSize}
+        height={matriz.viewBoxSize}
+        fill="#ffffff"
+      />
+      <Path d={matriz.path} fill="#000000" />
+    </Svg>
+  );
+}
+
+const escaparTextoQR = (valor: string) => {
+  return valor
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+};
+
+const crearSvgCodigoQR = (valor: string, tamano = 132, x = 0, y = 0) => {
+  const matriz = crearMatrizCodigoQR(valor);
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" x="${x}" y="${y}" ` +
+    `width="${tamano}" height="${tamano}" ` +
+    `viewBox="0 0 ${matriz.viewBoxSize} ${matriz.viewBoxSize}">` +
+    `<rect x="0" y="0" width="${matriz.viewBoxSize}" ` +
+    `height="${matriz.viewBoxSize}" fill="#ffffff"/>` +
+    `<path d="${matriz.path}" fill="#000000"/>` +
+    "</svg>"
+  );
+};
+
+const crearHtmlCodigosQR = (
+  alumnosQR: Alumno[],
+  nombreClaseQR: string,
+  numeroPorAlumnoQR: Map<string, number>,
+) => {
+  const filas: string[] = [];
+
+  for (let indice = 0; indice < alumnosQR.length; indice += 3) {
+    const grupo = alumnosQR.slice(indice, indice + 3);
+    const celdas = grupo.map((alumno, indiceGrupo) => {
+      const numero =
+        numeroPorAlumnoQR.get(alumno.id) ?? indice + indiceGrupo + 1;
+
+      return (
+        '<td class="qr-cell">' +
+        '<div class="qr-card">' +
+        '<div class="student-name">' +
+        escaparTextoQR(alumno.nombre) +
+        "</div>" +
+        '<div class="student-number">Alumno N.º ' +
+        numero +
+        "</div>" +
+        crearSvgCodigoQR(alumno.id, 132) +
+        '<div class="student-id">' +
+        escaparTextoQR(alumno.id) +
+        "</div>" +
+        "</div>" +
+        "</td>"
+      );
+    });
+
+    while (celdas.length < 3) {
+      celdas.push('<td class="qr-cell"></td>');
+    }
+
+    filas.push("<tr>" + celdas.join("") + "</tr>");
+  }
+
+  return (
+    '<!DOCTYPE html><html lang="es">' +
+    "<head>" +
+    '<meta charset="utf-8"/>' +
+    "<title>Códigos QR - " +
+    escaparTextoQR(nombreClaseQR) +
+    "</title>" +
+    "<style>" +
+    "@page{size:A4;margin:12mm;}" +
+    "body{font-family:Arial,Helvetica,sans-serif;color:#0f172a;margin:0;}" +
+    "h1{font-size:22px;text-align:center;margin:0 0 5px 0;color:#1d4ed8;}" +
+    ".subtitle{text-align:center;font-size:12px;color:#475569;margin:0 0 14px 0;}" +
+    ".qr-table{width:100%;border-collapse:separate;border-spacing:7px;table-layout:fixed;}" +
+    ".qr-cell{width:33.333%;vertical-align:top;text-align:center;}" +
+    ".qr-card{border:1px solid #cbd5e1;border-radius:10px;padding:9px 5px;min-height:190px;text-align:center;page-break-inside:avoid;break-inside:avoid;}" +
+    ".student-name{font-size:12px;font-weight:700;min-height:28px;overflow-wrap:anywhere;}" +
+    ".student-number{font-size:10px;color:#475569;margin:3px 0 5px 0;}" +
+    ".qr-card svg{display:block;width:132px;height:132px;margin:0 auto 4px auto;}" +
+    ".student-id{font-size:7px;color:#64748b;overflow-wrap:anywhere;}" +
+    "tr{page-break-inside:avoid;break-inside:avoid;}" +
+    "</style>" +
+    "</head><body>" +
+    "<h1>Dory Teacher</h1>" +
+    '<p class="subtitle">' +
+    escaparTextoQR(nombreClaseQR) +
+    " · Códigos QR de alumnos · " +
+    alumnosQR.length +
+    " alumnos</p>" +
+    '<table class="qr-table"><tbody>' +
+    filas.join("") +
+    "</tbody></table>" +
+    "</body></html>"
+  );
+};
+
+const crearDocumentoSvgCodigosQR = (
+  alumnosQR: Alumno[],
+  nombreClaseQR: string,
+  numeroPorAlumnoQR: Map<string, number>,
+) => {
+  const columnas = 3;
+  const ancho = 1000;
+  const margen = 30;
+  const anchoTarjeta = 300;
+  const altoTarjeta = 230;
+  const espacioHorizontal = 20;
+  const espacioVertical = 18;
+  const encabezado = 115;
+  const filas = Math.ceil(alumnosQR.length / columnas);
+  const alto = encabezado + margen + filas * (altoTarjeta + espacioVertical);
+
+  let contenido =
+    `<rect x="0" y="0" width="${ancho}" height="${alto}" fill="#f8fafc"/>` +
+    `<text x="${ancho / 2}" y="43" text-anchor="middle" ` +
+    'font-family="Arial,sans-serif" font-size="28" font-weight="700" ' +
+    'fill="#1d4ed8">Dory Teacher</text>' +
+    `<text x="${ancho / 2}" y="72" text-anchor="middle" ` +
+    'font-family="Arial,sans-serif" font-size="17" fill="#334155">' +
+    escaparTextoQR(nombreClaseQR) +
+    " · Códigos QR de alumnos · " +
+    alumnosQR.length +
+    " alumnos</text>";
+
+  alumnosQR.forEach((alumno, indice) => {
+    const columna = indice % columnas;
+    const fila = Math.floor(indice / columnas);
+    const x = margen + columna * (anchoTarjeta + espacioHorizontal);
+    const y = encabezado + fila * (altoTarjeta + espacioVertical);
+    const numero = numeroPorAlumnoQR.get(alumno.id) ?? indice + 1;
+
+    contenido +=
+      `<rect x="${x}" y="${y}" width="${anchoTarjeta}" ` +
+      `height="${altoTarjeta}" rx="14" fill="#ffffff" ` +
+      'stroke="#cbd5e1" stroke-width="2"/>' +
+      `<text x="${x + anchoTarjeta / 2}" y="${y + 27}" ` +
+      'text-anchor="middle" font-family="Arial,sans-serif" ' +
+      'font-size="13" font-weight="700" fill="#0f172a">' +
+      escaparTextoQR(alumno.nombre) +
+      "</text>" +
+      `<text x="${x + anchoTarjeta / 2}" y="${y + 45}" ` +
+      'text-anchor="middle" font-family="Arial,sans-serif" ' +
+      'font-size="11" fill="#475569">Alumno N.º ' +
+      numero +
+      "</text>" +
+      crearSvgCodigoQR(alumno.id, 128, x + 86, y + 51) +
+      `<text x="${x + anchoTarjeta / 2}" y="${y + 211}" ` +
+      'text-anchor="middle" font-family="Arial,sans-serif" ' +
+      'font-size="8" fill="#64748b">' +
+      escaparTextoQR(alumno.id) +
+      "</text>";
+  });
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${ancho}" ` +
+    `height="${alto}" viewBox="0 0 ${ancho} ${alto}">` +
+    contenido +
+    "</svg>"
+  );
+};
+
+const normalizarNombreArchivoQR = (valor: string) => {
+  return (
+    normalizarTexto(valor)
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "clase"
+  );
+};
+
 export default function PantallaCalificaciones() {
   const router = useRouter();
   const parametros = useLocalSearchParams<ParametrosCalificaciones>();
@@ -406,6 +631,13 @@ export default function PantallaCalificaciones() {
   ] = useState<ValorTrabajoTotalConfigurando[]>([]);
   const [guardandoConfiguracionTotal, setGuardandoConfiguracionTotal] =
     useState(false);
+
+  const [mostrarModalCodigosQR, setMostrarModalCodigosQR] = useState(false);
+  const [pasoGeneracionQR, setPasoGeneracionQR] =
+    useState<PasoGeneracionQR>("tipo");
+  const [idsSeleccionadosQR, setIdsSeleccionadosQR] = useState<string[]>([]);
+  const [busquedaSeleccionQR, setBusquedaSeleccionQR] = useState("");
+  const [exportandoCodigosQR, setExportandoCodigosQR] = useState(false);
 
   useEffect(() => {
     let componenteActivo = true;
@@ -547,7 +779,6 @@ export default function PantallaCalificaciones() {
             `),
           );
         }
-
         const existeColumnaCalificacionMaxima = columnasTrabajos.some(
           (columna) => columna.name === "calificacion_maxima",
         );
@@ -767,6 +998,27 @@ export default function PantallaCalificaciones() {
       );
     });
   }, [alumnos, busquedaAlumno, numeroPorAlumno]);
+
+  const alumnosFiltradosQR = useMemo(() => {
+    const texto = normalizarTexto(busquedaSeleccionQR);
+
+    if (!texto) {
+      return alumnos;
+    }
+
+    return alumnos.filter((alumno) => {
+      const numeroAlumno = numeroPorAlumno.get(alumno.id) ?? 0;
+      return (
+        normalizarTexto(alumno.nombre).includes(texto) ||
+        String(numeroAlumno).includes(texto)
+      );
+    });
+  }, [alumnos, busquedaSeleccionQR, numeroPorAlumno]);
+
+  const alumnosSeleccionadosQR = useMemo(() => {
+    const ids = new Set(idsSeleccionadosQR);
+    return alumnos.filter((alumno) => ids.has(alumno.id));
+  }, [alumnos, idsSeleccionadosQR]);
 
   const totalesPorAlumno = useMemo(() => {
     const totales = new Map<string, number>();
@@ -1612,6 +1864,176 @@ export default function PantallaCalificaciones() {
     await guardarCalificacion(alumno.id, trabajo.id, "");
   };
 
+  const abrirGeneradorCodigosQR = () => {
+    if (alumnos.length === 0) {
+      Alert.alert(
+        "No hay alumnos",
+        "Agrega alumnos a esta clase antes de generar sus códigos QR.",
+      );
+      return;
+    }
+
+    setIdsSeleccionadosQR([]);
+    setBusquedaSeleccionQR("");
+    setPasoGeneracionQR("tipo");
+    setMostrarModalCodigosQR(true);
+  };
+
+  const cerrarModalCodigosQR = () => {
+    if (exportandoCodigosQR) {
+      return;
+    }
+
+    setMostrarModalCodigosQR(false);
+    setPasoGeneracionQR("tipo");
+    setIdsSeleccionadosQR([]);
+    setBusquedaSeleccionQR("");
+  };
+
+  const seleccionarTodosLosAlumnosQR = () => {
+    setIdsSeleccionadosQR(alumnos.map((alumno) => alumno.id));
+    setPasoGeneracionQR("exportar");
+  };
+
+  const abrirSeleccionAlumnosQR = () => {
+    setIdsSeleccionadosQR([]);
+    setBusquedaSeleccionQR("");
+    setPasoGeneracionQR("seleccion");
+  };
+
+  const alternarAlumnoSeleccionadoQR = (idAlumno: string) => {
+    setIdsSeleccionadosQR((seleccionActual) =>
+      seleccionActual.includes(idAlumno)
+        ? seleccionActual.filter((id) => id !== idAlumno)
+        : [...seleccionActual, idAlumno],
+    );
+  };
+
+  const alternarTodosLosAlumnosQR = () => {
+    setIdsSeleccionadosQR((seleccionActual) =>
+      seleccionActual.length === alumnos.length
+        ? []
+        : alumnos.map((alumno) => alumno.id),
+    );
+  };
+
+  const continuarConSeleccionQR = () => {
+    if (idsSeleccionadosQR.length === 0) {
+      Alert.alert(
+        "Selecciona alumnos",
+        "Debes seleccionar al menos un alumno para continuar.",
+      );
+      return;
+    }
+
+    setPasoGeneracionQR("exportar");
+  };
+
+  const exportarCodigosQR = async (formato: FormatoExportacionQR) => {
+    if (exportandoCodigosQR) {
+      return;
+    }
+
+    const alumnosParaExportar = alumnos.filter((alumno) =>
+      idsSeleccionadosQR.includes(alumno.id),
+    );
+
+    if (alumnosParaExportar.length === 0) {
+      Alert.alert(
+        "Sin alumnos seleccionados",
+        "Selecciona al menos un alumno para generar los códigos QR.",
+      );
+      return;
+    }
+
+    setExportandoCodigosQR(true);
+
+    try {
+      const disponible = await Sharing.isAvailableAsync();
+
+      if (!disponible) {
+        throw new Error(
+          "La función para compartir archivos no está disponible.",
+        );
+      }
+
+      const nombreBase =
+        "codigos_qr_" +
+        normalizarNombreArchivoQR(nombreClase) +
+        "_" +
+        alumnosParaExportar.length;
+
+      if (formato === "pdf") {
+        const html = crearHtmlCodigosQR(
+          alumnosParaExportar,
+          nombreClase,
+          numeroPorAlumno,
+        );
+        const archivoPDF = await Print.printToFileAsync({
+          html,
+          width: 595,
+          height: 842,
+        });
+
+        await Sharing.shareAsync(archivoPDF.uri, {
+          mimeType: "application/pdf",
+          dialogTitle: "Compartir códigos QR en PDF",
+        });
+        return;
+      }
+
+      const directorio =
+        FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+
+      if (!directorio) {
+        throw new Error("No se encontró una carpeta para guardar el archivo.");
+      }
+
+      if (formato === "word") {
+        const html = crearHtmlCodigosQR(
+          alumnosParaExportar,
+          nombreClase,
+          numeroPorAlumno,
+        );
+        const rutaArchivo = directorio + nombreBase + ".doc";
+
+        await FileSystem.writeAsStringAsync(rutaArchivo, html, {
+          encoding: "utf8",
+        });
+
+        await Sharing.shareAsync(rutaArchivo, {
+          mimeType: "application/msword",
+          dialogTitle: "Compartir documento de Word",
+        });
+        return;
+      }
+
+      const svg = crearDocumentoSvgCodigosQR(
+        alumnosParaExportar,
+        nombreClase,
+        numeroPorAlumno,
+      );
+      const rutaArchivo = directorio + nombreBase + ".svg";
+
+      await FileSystem.writeAsStringAsync(rutaArchivo, svg, {
+        encoding: "utf8",
+      });
+
+      await Sharing.shareAsync(rutaArchivo, {
+        mimeType: "image/svg+xml",
+        dialogTitle: "Compartir imagen de códigos QR",
+      });
+    } catch (error) {
+      console.error("Error al exportar los códigos QR:", error);
+      Alert.alert(
+        "Error al exportar",
+        "No fue posible generar o compartir el archivo. Inténtalo nuevamente.",
+      );
+    } finally {
+      setExportandoCodigosQR(false);
+    }
+  };
+
   const anchoTabla =
     ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_TRABAJO * trabajos.length + ANCHO_TOTAL;
 
@@ -1707,6 +2129,17 @@ export default function PantallaCalificaciones() {
 
               <Text className="ml-2 font-bold text-white">
                 Agregar trabajo/proyecto
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={abrirGeneradorCodigosQR}
+              accessibilityRole="button"
+              accessibilityLabel="Imprimir códigos QR de alumnos"
+              className="mt-2 min-h-11 flex-row items-center justify-center rounded-xl bg-emerald-600 px-4 active:opacity-70 dark:bg-emerald-500"
+            >
+              <Text className="font-bold text-white">
+                Imprimir códigos QR de alumnos
               </Text>
             </Pressable>
 
@@ -3236,6 +3669,555 @@ export default function PantallaCalificaciones() {
                 Cerrar
               </Text>
             </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={mostrarModalCodigosQR}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={cerrarModalCodigosQR}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 16,
+            backgroundColor: "rgba(0, 0, 0, 0.58)",
+          }}
+        >
+          <View
+            style={{
+              maxHeight: "92%",
+              borderRadius: 20,
+              backgroundColor: modoOscuro ? "#0f172a" : "#ffffff",
+            }}
+          >
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator
+              contentContainerStyle={{ padding: 20 }}
+            >
+              <Text
+                style={{
+                  color: modoOscuro ? "#ffffff" : "#0f172a",
+                  fontSize: 21,
+                  fontWeight: "800",
+                  textAlign: "center",
+                }}
+              >
+                Imprimir códigos QR de alumnos
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 8,
+                  color: modoOscuro ? "#cbd5e1" : "#64748b",
+                  fontSize: 13,
+                  lineHeight: 19,
+                  textAlign: "center",
+                }}
+              >
+                Cada código contiene el identificador del alumno que reconoce el
+                escáner de trabajos de Dory Teacher.
+              </Text>
+
+              {pasoGeneracionQR === "tipo" ? (
+                <View style={{ marginTop: 22 }}>
+                  <Pressable
+                    onPress={seleccionarTodosLosAlumnosQR}
+                    style={{
+                      minHeight: 58,
+                      borderRadius: 13,
+                      backgroundColor: "#2563eb",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      paddingHorizontal: 14,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 15,
+                        fontWeight: "800",
+                      }}
+                    >
+                      Todos los alumnos ({alumnos.length})
+                    </Text>
+                    <Text
+                      style={{
+                        marginTop: 3,
+                        color: "#dbeafe",
+                        fontSize: 11,
+                      }}
+                    >
+                      Generar un código QR para cada alumno
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={abrirSeleccionAlumnosQR}
+                    style={{
+                      minHeight: 58,
+                      marginTop: 11,
+                      borderWidth: 1,
+                      borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                      borderRadius: 13,
+                      backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      paddingHorizontal: 14,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: modoOscuro ? "#ffffff" : "#0f172a",
+                        fontSize: 15,
+                        fontWeight: "800",
+                      }}
+                    >
+                      Seleccionar alumnos
+                    </Text>
+                    <Text
+                      style={{
+                        marginTop: 3,
+                        color: modoOscuro ? "#cbd5e1" : "#64748b",
+                        fontSize: 11,
+                      }}
+                    >
+                      Elegir individualmente qué códigos generar
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {pasoGeneracionQR === "seleccion" ? (
+                <View style={{ marginTop: 18 }}>
+                  <TextInput
+                    value={busquedaSeleccionQR}
+                    onChangeText={setBusquedaSeleccionQR}
+                    placeholder="Buscar alumno..."
+                    placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                    style={{
+                      minHeight: 46,
+                      borderWidth: 1,
+                      borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                      borderRadius: 11,
+                      backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                      color: modoOscuro ? "#ffffff" : "#0f172a",
+                      paddingHorizontal: 12,
+                      fontSize: 14,
+                    }}
+                  />
+
+                  <View
+                    style={{
+                      marginTop: 11,
+                      marginBottom: 8,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: modoOscuro ? "#cbd5e1" : "#475569",
+                        fontSize: 12,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Seleccionados: {idsSeleccionadosQR.length} de{" "}
+                      {alumnos.length}
+                    </Text>
+
+                    <Pressable
+                      onPress={alternarTodosLosAlumnosQR}
+                      accessibilityRole="button"
+                    >
+                      <Text
+                        style={{
+                          color: modoOscuro ? "#93c5fd" : "#2563eb",
+                          fontSize: 12,
+                          fontWeight: "800",
+                        }}
+                      >
+                        {idsSeleccionadosQR.length === alumnos.length
+                          ? "Quitar selección"
+                          : "Seleccionar todos"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {alumnosFiltradosQR.length === 0 ? (
+                    <Text
+                      style={{
+                        paddingVertical: 20,
+                        color: modoOscuro ? "#94a3b8" : "#64748b",
+                        textAlign: "center",
+                        fontSize: 13,
+                      }}
+                    >
+                      No se encontraron alumnos.
+                    </Text>
+                  ) : (
+                    alumnosFiltradosQR.map((alumno) => {
+                      const seleccionado = idsSeleccionadosQR.includes(
+                        alumno.id,
+                      );
+                      const numero = numeroPorAlumno.get(alumno.id) ?? 0;
+
+                      return (
+                        <Pressable
+                          key={alumno.id}
+                          onPress={() =>
+                            alternarAlumnoSeleccionadoQR(alumno.id)
+                          }
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: seleccionado }}
+                          style={{
+                            minHeight: 50,
+                            marginTop: 6,
+                            borderWidth: 1,
+                            borderColor: seleccionado
+                              ? "#2563eb"
+                              : modoOscuro
+                                ? "#334155"
+                                : "#e2e8f0",
+                            borderRadius: 11,
+                            backgroundColor: seleccionado
+                              ? modoOscuro
+                                ? "#172554"
+                                : "#eff6ff"
+                              : modoOscuro
+                                ? "#1e293b"
+                                : "#ffffff",
+                            paddingHorizontal: 11,
+                            flexDirection: "row",
+                            alignItems: "center",
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 23,
+                              height: 23,
+                              borderRadius: 6,
+                              borderWidth: 2,
+                              borderColor: seleccionado
+                                ? "#2563eb"
+                                : modoOscuro
+                                  ? "#64748b"
+                                  : "#94a3b8",
+                              backgroundColor: seleccionado
+                                ? "#2563eb"
+                                : "transparent",
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            {seleccionado ? (
+                              <Text
+                                style={{
+                                  color: "#ffffff",
+                                  fontSize: 15,
+                                  fontWeight: "900",
+                                }}
+                              >
+                                ✓
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          <View style={{ flex: 1, marginLeft: 10 }}>
+                            <Text
+                              numberOfLines={2}
+                              style={{
+                                color: modoOscuro ? "#ffffff" : "#0f172a",
+                                fontSize: 13,
+                                fontWeight: "700",
+                              }}
+                            >
+                              {alumno.nombre}
+                            </Text>
+                            <Text
+                              style={{
+                                marginTop: 2,
+                                color: modoOscuro ? "#94a3b8" : "#64748b",
+                                fontSize: 10,
+                              }}
+                            >
+                              Alumno N.º {numero}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      );
+                    })
+                  )}
+
+                  <Pressable
+                    onPress={continuarConSeleccionQR}
+                    disabled={idsSeleccionadosQR.length === 0}
+                    style={{
+                      minHeight: 48,
+                      marginTop: 16,
+                      borderRadius: 12,
+                      backgroundColor: "#2563eb",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: idsSeleccionadosQR.length === 0 ? 0.5 : 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 14,
+                        fontWeight: "800",
+                      }}
+                    >
+                      Continuar con {idsSeleccionadosQR.length} alumnos
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setPasoGeneracionQR("tipo")}
+                    style={{
+                      minHeight: 43,
+                      marginTop: 8,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: modoOscuro ? "#cbd5e1" : "#475569",
+                        fontSize: 13,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Volver
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {pasoGeneracionQR === "exportar" ? (
+                <View style={{ marginTop: 18 }}>
+                  <Text
+                    style={{
+                      color: modoOscuro ? "#ffffff" : "#0f172a",
+                      fontSize: 15,
+                      fontWeight: "800",
+                      textAlign: "center",
+                    }}
+                  >
+                    {alumnosSeleccionadosQR.length} códigos QR preparados
+                  </Text>
+
+                  <Text
+                    style={{
+                      marginTop: 5,
+                      color: modoOscuro ? "#94a3b8" : "#64748b",
+                      fontSize: 12,
+                      textAlign: "center",
+                    }}
+                  >
+                    Vista previa de los primeros{" "}
+                    {Math.min(6, alumnosSeleccionadosQR.length)}. La exportación
+                    incluirá todos los alumnos seleccionados.
+                  </Text>
+
+                  <View
+                    style={{
+                      marginTop: 15,
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {alumnosSeleccionadosQR.slice(0, 6).map((alumno) => (
+                      <View
+                        key={alumno.id}
+                        style={{
+                          width: "46%",
+                          margin: "1%",
+                          padding: 9,
+                          borderWidth: 1,
+                          borderColor: modoOscuro ? "#334155" : "#e2e8f0",
+                          borderRadius: 12,
+                          backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                          alignItems: "center",
+                        }}
+                      >
+                        <Text
+                          numberOfLines={2}
+                          style={{
+                            minHeight: 32,
+                            color: modoOscuro ? "#ffffff" : "#0f172a",
+                            fontSize: 11,
+                            fontWeight: "700",
+                            textAlign: "center",
+                          }}
+                        >
+                          {alumno.nombre}
+                        </Text>
+                        <CodigoQRVisual value={alumno.id} size={108} />
+                      </View>
+                    ))}
+                  </View>
+
+                  <Text
+                    style={{
+                      marginTop: 12,
+                      marginBottom: 5,
+                      color: modoOscuro ? "#cbd5e1" : "#475569",
+                      fontSize: 11,
+                      textAlign: "center",
+                    }}
+                  >
+                    Selecciona el formato de exportación:
+                  </Text>
+
+                  <Pressable
+                    onPress={() => void exportarCodigosQR("pdf")}
+                    disabled={exportandoCodigosQR}
+                    style={{
+                      minHeight: 48,
+                      marginTop: 7,
+                      borderRadius: 12,
+                      backgroundColor: "#dc2626",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: exportandoCodigosQR ? 0.6 : 1,
+                    }}
+                  >
+                    {exportandoCodigosQR ? (
+                      <ActivityIndicator color="#ffffff" />
+                    ) : (
+                      <Text
+                        style={{
+                          color: "#ffffff",
+                          fontSize: 14,
+                          fontWeight: "800",
+                        }}
+                      >
+                        Exportar PDF
+                      </Text>
+                    )}
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void exportarCodigosQR("word")}
+                    disabled={exportandoCodigosQR}
+                    style={{
+                      minHeight: 48,
+                      marginTop: 8,
+                      borderRadius: 12,
+                      backgroundColor: "#2563eb",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: exportandoCodigosQR ? 0.6 : 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 14,
+                        fontWeight: "800",
+                      }}
+                    >
+                      Exportar Word (.doc)
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void exportarCodigosQR("imagen")}
+                    disabled={exportandoCodigosQR}
+                    style={{
+                      minHeight: 48,
+                      marginTop: 8,
+                      borderRadius: 12,
+                      backgroundColor: "#059669",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: exportandoCodigosQR ? 0.6 : 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 14,
+                        fontWeight: "800",
+                      }}
+                    >
+                      Exportar imagen (SVG)
+                    </Text>
+                  </Pressable>
+
+                  <Text
+                    style={{
+                      marginTop: 8,
+                      color: modoOscuro ? "#94a3b8" : "#64748b",
+                      fontSize: 10,
+                      lineHeight: 15,
+                      textAlign: "center",
+                    }}
+                  >
+                    El archivo SVG es una imagen vectorial que puede ampliarse
+                    sin perder calidad. El documento Word se genera en formato
+                    .doc compatible con Microsoft Word.
+                  </Text>
+
+                  <Pressable
+                    onPress={() => setPasoGeneracionQR("seleccion")}
+                    disabled={exportandoCodigosQR}
+                    style={{
+                      minHeight: 43,
+                      marginTop: 8,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: modoOscuro ? "#cbd5e1" : "#475569",
+                        fontSize: 13,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Modificar selección
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              <Pressable
+                onPress={cerrarModalCodigosQR}
+                disabled={exportandoCodigosQR}
+                style={{
+                  minHeight: 44,
+                  marginTop: 17,
+                  borderWidth: 1,
+                  borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                  borderRadius: 12,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: exportandoCodigosQR ? 0.5 : 1,
+                }}
+              >
+                <Text
+                  style={{
+                    color: modoOscuro ? "#e2e8f0" : "#334155",
+                    fontSize: 14,
+                    fontWeight: "700",
+                  }}
+                >
+                  Cerrar
+                </Text>
+              </Pressable>
+            </ScrollView>
           </View>
         </View>
       </Modal>
