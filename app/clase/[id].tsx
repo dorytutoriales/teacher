@@ -1,6 +1,7 @@
 import {
   faArrowLeft,
   faClipboardCheck,
+  faDoorOpen,
   faFileCircleCheck,
   faGraduationCap,
   faMoon,
@@ -87,6 +88,19 @@ export default function PantallaClase() {
   const abrirPantallaCalificaciones = () => {
     router.push({
       pathname: "/calificaciones",
+      params: {
+        id: idClase,
+        nombreClase,
+        escuela,
+        grupo,
+        descripcion,
+      },
+    });
+  };
+
+  const abrirPantallaSalidas = () => {
+    router.push({
+      pathname: "/salidas/[id]",
       params: {
         id: idClase,
         nombreClase,
@@ -249,6 +263,19 @@ export default function PantallaClase() {
 
                 <Text className="ml-3 text-lg font-bold text-white">
                   Calificaciones
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={abrirPantallaSalidas}
+                accessibilityRole="button"
+                accessibilityLabel="Abrir salidas y escanear códigos QR"
+                className="w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-5 py-4 active:opacity-70 dark:bg-blue-500"
+              >
+                <FontAwesomeIcon icon={faDoorOpen} size={22} color="#ffffff" />
+
+                <Text className="ml-3 text-lg font-bold text-white">
+                  Salidas
                 </Text>
               </Pressable>
 
