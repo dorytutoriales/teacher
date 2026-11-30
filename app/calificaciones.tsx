@@ -76,6 +76,18 @@ type SeleccionCalificacion = {
   trabajo: TrabajoCalificacion;
 };
 
+type ConfiguracionTotalGuardada = {
+  clase: string;
+  calificacion_minima: number;
+  calificacion_maxima: number;
+};
+
+type ValorTrabajoTotalConfigurando = {
+  id: string;
+  nombre: string;
+  valor: string;
+};
+
 const ANCHO_NUMERO = 55;
 const ANCHO_NOMBRE = 200;
 const ANCHO_TRABAJO = 145;
@@ -121,6 +133,14 @@ const formatearValor = (valor: number) => {
   return valor.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 };
 
+const limitarEntreCeroYUno = (valor: number) => {
+  if (!Number.isFinite(valor)) {
+    return 0;
+  }
+
+  return Math.min(1, Math.max(0, valor));
+};
+
 const normalizarTipoEvaluacion = (tipo: unknown): TipoEvaluacion => {
   if (tipo === "rubrica" || tipo === "verdadero_falso") {
     return tipo;
@@ -140,7 +160,6 @@ const crearRubricaPredeterminada = (
       : 10;
 
   const rango = maximo - minimo;
-
   const insuficiente = minimo + rango * 0.5;
   const suficiente = minimo + rango * 0.7;
 
@@ -369,6 +388,24 @@ export default function PantallaCalificaciones() {
   const [guardandoConfiguracion, setGuardandoConfiguracion] = useState(false);
   const [eliminandoTrabajo, setEliminandoTrabajo] = useState(false);
 
+  const [calificacionMinimaTotal, setCalificacionMinimaTotal] = useState(0);
+  const [calificacionMaximaTotal, setCalificacionMaximaTotal] = useState(10);
+  const [configurandoTotal, setConfigurandoTotal] = useState(false);
+  const [
+    calificacionMinimaTotalConfigurando,
+    setCalificacionMinimaTotalConfigurando,
+  ] = useState("0");
+  const [
+    calificacionMaximaTotalConfigurando,
+    setCalificacionMaximaTotalConfigurando,
+  ] = useState("10");
+  const [
+    valoresTrabajosTotalConfigurando,
+    setValoresTrabajosTotalConfigurando,
+  ] = useState<ValorTrabajoTotalConfigurando[]>([]);
+  const [guardandoConfiguracionTotal, setGuardandoConfiguracionTotal] =
+    useState(false);
+
   useEffect(() => {
     let componenteActivo = true;
 
@@ -381,6 +418,8 @@ export default function PantallaCalificaciones() {
             setAlumnos([]);
             setTrabajos([]);
             setCalificaciones({});
+            setCalificacionMinimaTotal(0);
+            setCalificacionMaximaTotal(10);
           }
 
           return;
@@ -447,6 +486,15 @@ export default function PantallaCalificaciones() {
 
             CREATE INDEX IF NOT EXISTS indice_calificaciones_trabajo
             ON calificaciones(trabajo);
+
+            CREATE TABLE IF NOT EXISTS configuracion_total_calificaciones (
+              clase TEXT PRIMARY KEY NOT NULL,
+              calificacion_minima REAL NOT NULL DEFAULT 0,
+              calificacion_maxima REAL NOT NULL DEFAULT 10,
+              FOREIGN KEY (clase)
+                REFERENCES clase(id)
+                ON DELETE CASCADE
+            );
           `),
         );
 
@@ -467,10 +515,6 @@ export default function PantallaCalificaciones() {
           );
         }
 
-        /*
-         * Migraciones para instalaciones que ya tenían creada
-         * la tabla trabajos_calificaciones.
-         */
         const columnasTrabajos = await ejecutarConTiempoMaximo(
           db.getAllAsync<{ name: string }>(
             "PRAGMA table_info(trabajos_calificaciones);",
@@ -603,6 +647,21 @@ export default function PantallaCalificaciones() {
           ),
         );
 
+        const configuracionTotalGuardada = await ejecutarConTiempoMaximo(
+          db.getAllAsync<ConfiguracionTotalGuardada>(
+            `
+              SELECT
+                clase,
+                calificacion_minima,
+                calificacion_maxima
+              FROM configuracion_total_calificaciones
+              WHERE clase = ?
+              LIMIT 1;
+            `,
+            [idClase],
+          ),
+        );
+
         const calificacionesCargadas: Record<string, string> = {};
 
         registrosGuardados.forEach((registro) => {
@@ -614,9 +673,16 @@ export default function PantallaCalificaciones() {
           calificacionesCargadas[clave] = registro.calificacion;
         });
 
+        const configuracionTotal = configuracionTotalGuardada[0];
+        const minimaTotal = Number(
+          configuracionTotal?.calificacion_minima ?? 0,
+        );
+        const maximaTotal = Number(
+          configuracionTotal?.calificacion_maxima ?? 10,
+        );
+
         if (componenteActivo) {
           setAlumnos(alumnosGuardados);
-
           setTrabajos(
             trabajosGuardados.map((trabajo) => ({
               ...trabajo,
@@ -632,8 +698,15 @@ export default function PantallaCalificaciones() {
                   : "[]",
             })),
           );
-
           setCalificaciones(calificacionesCargadas);
+          setCalificacionMinimaTotal(
+            Number.isFinite(minimaTotal) ? minimaTotal : 0,
+          );
+          setCalificacionMaximaTotal(
+            Number.isFinite(maximaTotal) && maximaTotal > minimaTotal
+              ? maximaTotal
+              : 10,
+          );
         }
       } catch (error) {
         console.error("Error al cargar calificaciones:", error);
@@ -642,6 +715,8 @@ export default function PantallaCalificaciones() {
           setAlumnos([]);
           setTrabajos([]);
           setCalificaciones({});
+          setCalificacionMinimaTotal(0);
+          setCalificacionMaximaTotal(10);
         }
 
         Alert.alert(
@@ -692,17 +767,16 @@ export default function PantallaCalificaciones() {
     });
   }, [alumnos, busquedaAlumno, numeroPorAlumno]);
 
-  /*
-   * Calcula el Total como promedio de los trabajos evaluados.
-   * Cada trabajo se convierte proporcionalmente a escala 0-10
-   * usando la calificación máxima configurada para ese trabajo.
-   */
   const totalesPorAlumno = useMemo(() => {
     const totales = new Map<string, number>();
+    const hayValoresConfigurados = trabajos.some(
+      (trabajo) => Number(trabajo.valor ?? 0) > 0,
+    );
+    const rangoTotal = calificacionMaximaTotal - calificacionMinimaTotal;
 
     alumnos.forEach((alumno) => {
-      let suma = 0;
-      let trabajosEvaluados = 0;
+      let sumaPonderada = 0;
+      let sumaPesosEvaluados = 0;
 
       trabajos.forEach((trabajo) => {
         const clave = crearClaveCalificacion(alumno.id, trabajo.id);
@@ -712,29 +786,68 @@ export default function PantallaCalificaciones() {
           calificacionGuardada,
         );
 
-        const calificacionMaxima = Number(trabajo.calificacion_maxima ?? 10);
+        if (puntaje === null || !Number.isFinite(puntaje)) {
+          return;
+        }
+
+        const minimaTrabajo = Number(trabajo.calificacion_minima ?? 0);
+        const maximaTrabajo = Number(trabajo.calificacion_maxima ?? 10);
+        const rangoTrabajo = maximaTrabajo - minimaTrabajo;
 
         if (
-          puntaje === null ||
-          !Number.isFinite(puntaje) ||
-          !Number.isFinite(calificacionMaxima) ||
-          calificacionMaxima <= 0
+          !Number.isFinite(minimaTrabajo) ||
+          !Number.isFinite(maximaTrabajo) ||
+          rangoTrabajo <= 0
         ) {
           return;
         }
 
-        suma += (puntaje / calificacionMaxima) * 10;
-        trabajosEvaluados += 1;
+        const porcentajeTrabajo = limitarEntreCeroYUno(
+          (puntaje - minimaTrabajo) / rangoTrabajo,
+        );
+
+        const peso = hayValoresConfigurados
+          ? Math.max(0, Number(trabajo.valor ?? 0))
+          : 1;
+
+        if (!Number.isFinite(peso) || peso <= 0) {
+          return;
+        }
+
+        sumaPonderada += porcentajeTrabajo * peso;
+        sumaPesosEvaluados += peso;
       });
 
-      totales.set(
-        alumno.id,
-        trabajosEvaluados > 0 ? suma / trabajosEvaluados : 0,
-      );
+      if (
+        sumaPesosEvaluados <= 0 ||
+        !Number.isFinite(rangoTotal) ||
+        rangoTotal <= 0
+      ) {
+        totales.set(alumno.id, calificacionMinimaTotal);
+        return;
+      }
+
+      const porcentajeTotal = sumaPonderada / sumaPesosEvaluados;
+      const total = calificacionMinimaTotal + porcentajeTotal * rangoTotal;
+
+      totales.set(alumno.id, total);
     });
 
     return totales;
-  }, [alumnos, trabajos, calificaciones]);
+  }, [
+    alumnos,
+    trabajos,
+    calificaciones,
+    calificacionMinimaTotal,
+    calificacionMaximaTotal,
+  ]);
+
+  const sumaValoresTotalConfigurando = useMemo(() => {
+    return valoresTrabajosTotalConfigurando.reduce((suma, trabajo) => {
+      const valor = convertirTextoANumero(trabajo.valor);
+      return suma + (valor !== null && valor >= 0 ? valor : 0);
+    }, 0);
+  }, [valoresTrabajosTotalConfigurando]);
 
   const agregarTrabajo = async () => {
     if (!idClase || agregandoTrabajo) {
@@ -811,7 +924,11 @@ export default function PantallaCalificaciones() {
   };
 
   const abrirConfiguracionTrabajo = (trabajo: TrabajoCalificacion) => {
-    if (guardandoConfiguracion || eliminandoTrabajo) {
+    if (
+      guardandoConfiguracion ||
+      eliminandoTrabajo ||
+      guardandoConfiguracionTotal
+    ) {
       return;
     }
 
@@ -909,38 +1026,54 @@ export default function PantallaCalificaciones() {
     }
 
     const nombreLimpio = nombreTrabajoConfigurando.trim();
-
     const nombreFinal =
       nombreLimpio || `Trabajo ${trabajoConfigurando.posicion}`;
 
-    const minima = convertirTextoANumero(calificacionMinimaConfigurando);
-    const maxima = convertirTextoANumero(calificacionMaximaConfigurando);
+    let minima = Number(trabajoConfigurando.calificacion_minima ?? 0);
+    let maxima = Number(trabajoConfigurando.calificacion_maxima ?? 10);
 
-    if (minima === null || maxima === null) {
-      Alert.alert(
-        "Escala no válida",
-        "Escribe números válidos para la calificación mínima y máxima.",
-      );
-
-      return;
+    if (!Number.isFinite(minima)) {
+      minima = 0;
     }
 
-    if (minima < 0) {
-      Alert.alert(
-        "Escala no válida",
-        "La calificación mínima no puede ser menor que 0.",
-      );
-
-      return;
+    if (!Number.isFinite(maxima) || maxima <= minima) {
+      maxima = minima + 10;
     }
 
-    if (maxima <= minima) {
-      Alert.alert(
-        "Escala no válida",
-        "La calificación máxima debe ser mayor que la calificación mínima.",
+    if (tipoEvaluacionConfigurando === "numerica") {
+      const minimaEscrita = convertirTextoANumero(
+        calificacionMinimaConfigurando,
+      );
+      const maximaEscrita = convertirTextoANumero(
+        calificacionMaximaConfigurando,
       );
 
-      return;
+      if (minimaEscrita === null || maximaEscrita === null) {
+        Alert.alert(
+          "Escala no válida",
+          "Escribe números válidos para la calificación mínima y máxima.",
+        );
+        return;
+      }
+
+      if (minimaEscrita < 0) {
+        Alert.alert(
+          "Escala no válida",
+          "La calificación mínima no puede ser menor que 0.",
+        );
+        return;
+      }
+
+      if (maximaEscrita <= minimaEscrita) {
+        Alert.alert(
+          "Escala no válida",
+          "La calificación máxima debe ser mayor que la calificación mínima.",
+        );
+        return;
+      }
+
+      minima = minimaEscrita;
+      maxima = maximaEscrita;
     }
 
     const rubrosFinales: RubroEvaluacion[] = [];
@@ -959,7 +1092,6 @@ export default function PantallaCalificaciones() {
           "Rúbrica no válida",
           `Escribe un nombre para el rubro ${indice + 1}.`,
         );
-
         return;
       }
 
@@ -968,7 +1100,6 @@ export default function PantallaCalificaciones() {
           "Rúbrica no válida",
           `Escribe un puntaje válido para el rubro "${nombreRubro}".`,
         );
-
         return;
       }
 
@@ -979,7 +1110,6 @@ export default function PantallaCalificaciones() {
             minima,
           )} y ${formatearValor(maxima)}.`,
         );
-
         return;
       }
 
@@ -998,7 +1128,6 @@ export default function PantallaCalificaciones() {
         "Rúbrica vacía",
         "Agrega al menos un rubro para poder evaluar mediante rúbrica.",
       );
-
       return;
     }
 
@@ -1072,10 +1201,6 @@ export default function PantallaCalificaciones() {
     try {
       const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
 
-      /*
-       * Las calificaciones relacionadas se eliminan automáticamente
-       * mediante ON DELETE CASCADE.
-       */
       await ejecutarConTiempoMaximo(
         db.runAsync(
           `
@@ -1097,7 +1222,6 @@ export default function PantallaCalificaciones() {
         const nuevasCalificaciones = {
           ...calificacionesActuales,
         };
-
         const terminacionClave = `__${trabajo.id}`;
 
         Object.keys(nuevasCalificaciones).forEach((clave) => {
@@ -1112,7 +1236,6 @@ export default function PantallaCalificaciones() {
       limpiarConfiguracionTrabajo();
     } catch (error) {
       console.error("Error al eliminar trabajo o proyecto:", error);
-
       Alert.alert("Error", "No fue posible eliminar el trabajo o proyecto.");
     } finally {
       setEliminandoTrabajo(false);
@@ -1143,6 +1266,174 @@ export default function PantallaCalificaciones() {
         },
       ],
     );
+  };
+
+  const abrirConfiguracionTotal = () => {
+    if (
+      guardandoConfiguracionTotal ||
+      guardandoConfiguracion ||
+      eliminandoTrabajo
+    ) {
+      return;
+    }
+
+    setCalificacionMinimaTotalConfigurando(
+      formatearValor(calificacionMinimaTotal),
+    );
+    setCalificacionMaximaTotalConfigurando(
+      formatearValor(calificacionMaximaTotal),
+    );
+    setValoresTrabajosTotalConfigurando(
+      trabajos.map((trabajo) => ({
+        id: trabajo.id,
+        nombre: trabajo.nombre,
+        valor: formatearValor(Number(trabajo.valor ?? 0)),
+      })),
+    );
+    setConfigurandoTotal(true);
+  };
+
+  const cerrarConfiguracionTotal = () => {
+    if (guardandoConfiguracionTotal) {
+      return;
+    }
+
+    setConfigurandoTotal(false);
+    setValoresTrabajosTotalConfigurando([]);
+  };
+
+  const cambiarValorTrabajoTotal = (idTrabajo: string, valor: string) => {
+    setValoresTrabajosTotalConfigurando((valoresActuales) =>
+      valoresActuales.map((trabajo) =>
+        trabajo.id === idTrabajo
+          ? {
+              ...trabajo,
+              valor,
+            }
+          : trabajo,
+      ),
+    );
+  };
+
+  const guardarConfiguracionTotal = async () => {
+    if (!configurandoTotal || guardandoConfiguracionTotal || !idClase) {
+      return;
+    }
+
+    const minima = convertirTextoANumero(calificacionMinimaTotalConfigurando);
+    const maxima = convertirTextoANumero(calificacionMaximaTotalConfigurando);
+
+    if (minima === null || maxima === null) {
+      Alert.alert(
+        "Escala total no válida",
+        "Escribe números válidos para la calificación total mínima y máxima.",
+      );
+      return;
+    }
+
+    if (minima < 0) {
+      Alert.alert(
+        "Escala total no válida",
+        "La calificación total más baja no puede ser menor que 0.",
+      );
+      return;
+    }
+
+    if (maxima <= minima) {
+      Alert.alert(
+        "Escala total no válida",
+        "La calificación total más alta debe ser mayor que la más baja.",
+      );
+      return;
+    }
+
+    const valoresFinales = new Map<string, number>();
+    let sumaValores = 0;
+
+    for (const trabajo of valoresTrabajosTotalConfigurando) {
+      const valor = convertirTextoANumero(trabajo.valor);
+
+      if (valor === null || valor < 0 || valor > 100) {
+        Alert.alert(
+          "Valor no válido",
+          `El valor de "${trabajo.nombre}" debe ser un número entre 0 y 100.`,
+        );
+        return;
+      }
+
+      valoresFinales.set(trabajo.id, valor);
+      sumaValores += valor;
+    }
+
+    if (
+      valoresTrabajosTotalConfigurando.length > 0 &&
+      Math.abs(sumaValores - 100) > 0.01
+    ) {
+      Alert.alert(
+        "Los valores deben sumar 100%",
+        `Actualmente los trabajos suman ${formatearValor(sumaValores)}%. Ajusta los valores para que el total sea 100%.`,
+      );
+      return;
+    }
+
+    setGuardandoConfiguracionTotal(true);
+
+    try {
+      const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+
+      for (const trabajo of trabajos) {
+        const valor = valoresFinales.get(trabajo.id) ?? 0;
+
+        await ejecutarConTiempoMaximo(
+          db.runAsync(
+            `
+              UPDATE trabajos_calificaciones
+              SET valor = ?
+              WHERE id = ?
+                AND clase = ?;
+            `,
+            [valor, trabajo.id, idClase],
+          ),
+        );
+      }
+
+      await ejecutarConTiempoMaximo(
+        db.runAsync(
+          `
+            INSERT INTO configuracion_total_calificaciones (
+              clase,
+              calificacion_minima,
+              calificacion_maxima
+            )
+            VALUES (?, ?, ?)
+            ON CONFLICT(clase)
+            DO UPDATE SET
+              calificacion_minima = excluded.calificacion_minima,
+              calificacion_maxima = excluded.calificacion_maxima;
+          `,
+          [idClase, minima, maxima],
+        ),
+      );
+
+      setTrabajos((trabajosActuales) =>
+        trabajosActuales.map((trabajo) => ({
+          ...trabajo,
+          valor: valoresFinales.get(trabajo.id) ?? 0,
+        })),
+      );
+      setCalificacionMinimaTotal(minima);
+      setCalificacionMaximaTotal(maxima);
+      setConfigurandoTotal(false);
+      setValoresTrabajosTotalConfigurando([]);
+    } catch (error) {
+      console.error("Error al guardar la configuración del total:", error);
+      Alert.alert(
+        "Error",
+        "No fue posible guardar la configuración del total.",
+      );
+    } finally {
+      setGuardandoConfiguracionTotal(false);
+    }
   };
 
   const cambiarCalificacionLocal = (
@@ -1198,7 +1489,6 @@ export default function PantallaCalificaciones() {
           };
 
           delete nuevasCalificaciones[clave];
-
           return nuevasCalificaciones;
         });
       } else {
@@ -1228,7 +1518,6 @@ export default function PantallaCalificaciones() {
       }
     } catch (error) {
       console.error("Error al guardar calificación:", error);
-
       Alert.alert(
         "Error",
         "No fue posible guardar la calificación. Inténtalo nuevamente.",
@@ -1240,7 +1529,6 @@ export default function PantallaCalificaciones() {
         };
 
         delete nuevoEstado[clave];
-
         return nuevoEstado;
       });
     }
@@ -1293,7 +1581,6 @@ export default function PantallaCalificaciones() {
 
     const { alumno, trabajo } = seleccionCalificacion;
     setSeleccionCalificacion(null);
-
     await guardarCalificacion(alumno.id, trabajo.id, `rubrica:${rubro.id}`);
   };
 
@@ -1304,7 +1591,6 @@ export default function PantallaCalificaciones() {
 
     const { alumno, trabajo } = seleccionCalificacion;
     setSeleccionCalificacion(null);
-
     await guardarCalificacion(alumno.id, trabajo.id, valor);
   };
 
@@ -1315,7 +1601,6 @@ export default function PantallaCalificaciones() {
 
     const { alumno, trabajo } = seleccionCalificacion;
     setSeleccionCalificacion(null);
-
     await guardarCalificacion(alumno.id, trabajo.id, "");
   };
 
@@ -1344,7 +1629,6 @@ export default function PantallaCalificaciones() {
         />
 
         <View className="flex-1 px-5 pb-4 pt-2">
-          {/* Botón regresar y modo claro / oscuro */}
           <View className="flex-row items-center justify-between">
             <Pressable
               onPress={() => router.back()}
@@ -1373,7 +1657,6 @@ export default function PantallaCalificaciones() {
             </Pressable>
           </View>
 
-          {/* Encabezado */}
           <View className="mt-3 items-center">
             <Text className="text-center text-3xl font-bold text-blue-600 dark:text-blue-400">
               Dory Teacher
@@ -1388,7 +1671,6 @@ export default function PantallaCalificaciones() {
             </Text>
           </View>
 
-          {/* Motor de búsqueda */}
           <TextInput
             value={busquedaAlumno}
             onChangeText={setBusquedaAlumno}
@@ -1401,7 +1683,6 @@ export default function PantallaCalificaciones() {
             className="mt-5 min-h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
           />
 
-          {/* Agregar trabajo o proyecto */}
           <View className="mt-3 items-end">
             <Pressable
               onPress={() => void agregarTrabajo()}
@@ -1422,7 +1703,6 @@ export default function PantallaCalificaciones() {
             </Pressable>
           </View>
 
-          {/* Contenido */}
           <View className="mt-4 flex-1">
             {cargando ? (
               <View className="flex-1 items-center justify-center">
@@ -1457,9 +1737,7 @@ export default function PantallaCalificaciones() {
                 horizontal
                 nestedScrollEnabled
                 showsHorizontalScrollIndicator
-                style={{
-                  flex: 1,
-                }}
+                style={{ flex: 1 }}
               >
                 <View
                   style={{
@@ -1468,7 +1746,6 @@ export default function PantallaCalificaciones() {
                   }}
                   className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
                 >
-                  {/* Encabezados */}
                   <View className="flex-row bg-blue-50 dark:bg-slate-800">
                     <View
                       style={{
@@ -1523,7 +1800,6 @@ export default function PantallaCalificaciones() {
                       </View>
                     ))}
 
-                    {/* Encabezado TOTAL permanente */}
                     <View
                       style={{
                         width: ANCHO_TOTAL,
@@ -1531,24 +1807,31 @@ export default function PantallaCalificaciones() {
                       }}
                       className="items-center justify-center px-2 py-2"
                     >
-                      <Text className="text-center text-base font-bold text-blue-700 dark:text-blue-300">
-                        Total
-                      </Text>
+                      <Pressable
+                        onPress={abrirConfiguracionTotal}
+                        accessibilityRole="button"
+                        accessibilityLabel="Configurar total"
+                        className="min-h-14 w-full items-center justify-center rounded-lg border border-blue-200 bg-white px-2 py-2 active:opacity-70 dark:border-slate-600 dark:bg-slate-900"
+                      >
+                        <Text className="text-center text-base font-bold text-blue-700 dark:text-blue-300">
+                          Total
+                        </Text>
+                        <Text className="mt-1 text-center text-xs font-semibold text-blue-600 dark:text-blue-400">
+                          {formatearValor(calificacionMinimaTotal)}-
+                          {formatearValor(calificacionMaximaTotal)}
+                        </Text>
+                      </Pressable>
                     </View>
                   </View>
 
-                  {/* Filas de alumnos */}
                   <ScrollView
                     nestedScrollEnabled
                     showsVerticalScrollIndicator
-                    style={{
-                      flex: 1,
-                    }}
+                    style={{ flex: 1 }}
                   >
                     {alumnosFiltrados.map((alumno, indiceFiltrado) => {
                       const numeroAlumno =
                         numeroPorAlumno.get(alumno.id) ?? indiceFiltrado + 1;
-
                       const totalAlumno = totalesPorAlumno.get(alumno.id) ?? 0;
 
                       return (
@@ -1590,7 +1873,6 @@ export default function PantallaCalificaciones() {
                               alumno.id,
                               trabajo.id,
                             );
-
                             const calificacionGuardada =
                               calificaciones[clave] ?? "";
 
@@ -1644,9 +1926,7 @@ export default function PantallaCalificaciones() {
 
                                     {celdasGuardando[clave] ? (
                                       <ActivityIndicator
-                                        style={{
-                                          marginLeft: 5,
-                                        }}
+                                        style={{ marginLeft: 5 }}
                                         size="small"
                                         color={
                                           modoOscuro ? "#60a5fa" : "#2563eb"
@@ -1680,9 +1960,7 @@ export default function PantallaCalificaciones() {
 
                                     {celdasGuardando[clave] ? (
                                       <ActivityIndicator
-                                        style={{
-                                          marginLeft: 5,
-                                        }}
+                                        style={{ marginLeft: 5 }}
                                         size="small"
                                         color={
                                           modoOscuro ? "#60a5fa" : "#2563eb"
@@ -1695,7 +1973,6 @@ export default function PantallaCalificaciones() {
                             );
                           })}
 
-                          {/* Total del alumno */}
                           <View
                             style={{
                               width: ANCHO_TOTAL,
@@ -1718,7 +1995,6 @@ export default function PantallaCalificaciones() {
         </View>
       </SafeAreaView>
 
-      {/* Ventana para editar/configurar/eliminar trabajo */}
       <Modal
         visible={trabajoConfigurando !== null}
         transparent
@@ -1743,9 +2019,7 @@ export default function PantallaCalificaciones() {
           >
             <ScrollView
               keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{
-                padding: 20,
-              }}
+              contentContainerStyle={{ padding: 20 }}
               showsVerticalScrollIndicator
             >
               <Text
@@ -1792,96 +2066,6 @@ export default function PantallaCalificaciones() {
                   fontSize: 16,
                 }}
               />
-
-              <Text
-                style={{
-                  marginTop: 17,
-                  marginBottom: 7,
-                  color: modoOscuro ? "#e2e8f0" : "#334155",
-                  fontSize: 14,
-                  fontWeight: "600",
-                }}
-              >
-                Escala de calificación
-              </Text>
-
-              <View
-                style={{
-                  flexDirection: "row",
-                }}
-              >
-                <View style={{ flex: 1, marginRight: 7 }}>
-                  <Text
-                    style={{
-                      marginBottom: 6,
-                      color: modoOscuro ? "#94a3b8" : "#64748b",
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Calificación más baja
-                  </Text>
-
-                  <TextInput
-                    value={calificacionMinimaConfigurando}
-                    onChangeText={setCalificacionMinimaConfigurando}
-                    placeholder="0"
-                    placeholderTextColor={modoOscuro ? "#64748b" : "#94a3b8"}
-                    keyboardType="decimal-pad"
-                    autoCorrect={false}
-                    editable={!guardandoConfiguracion && !eliminandoTrabajo}
-                    selectTextOnFocus
-                    maxLength={10}
-                    style={{
-                      minHeight: 48,
-                      borderWidth: 1,
-                      borderColor: modoOscuro ? "#475569" : "#cbd5e1",
-                      borderRadius: 12,
-                      paddingHorizontal: 13,
-                      paddingVertical: 10,
-                      color: modoOscuro ? "#ffffff" : "#000000",
-                      backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
-                      fontSize: 16,
-                    }}
-                  />
-                </View>
-
-                <View style={{ flex: 1, marginLeft: 7 }}>
-                  <Text
-                    style={{
-                      marginBottom: 6,
-                      color: modoOscuro ? "#94a3b8" : "#64748b",
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Calificación más alta
-                  </Text>
-
-                  <TextInput
-                    value={calificacionMaximaConfigurando}
-                    onChangeText={setCalificacionMaximaConfigurando}
-                    placeholder="10"
-                    placeholderTextColor={modoOscuro ? "#64748b" : "#94a3b8"}
-                    keyboardType="decimal-pad"
-                    autoCorrect={false}
-                    editable={!guardandoConfiguracion && !eliminandoTrabajo}
-                    selectTextOnFocus
-                    maxLength={10}
-                    style={{
-                      minHeight: 48,
-                      borderWidth: 1,
-                      borderColor: modoOscuro ? "#475569" : "#cbd5e1",
-                      borderRadius: 12,
-                      paddingHorizontal: 13,
-                      paddingVertical: 10,
-                      color: modoOscuro ? "#ffffff" : "#000000",
-                      backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
-                      fontSize: 16,
-                    }}
-                  />
-                </View>
-              </View>
 
               <Text
                 style={{
@@ -2059,17 +2243,109 @@ export default function PantallaCalificaciones() {
               </View>
 
               {tipoEvaluacionConfigurando === "numerica" ? (
-                <Text
-                  style={{
-                    marginTop: 10,
-                    color: modoOscuro ? "#94a3b8" : "#64748b",
-                    fontSize: 12,
-                    lineHeight: 17,
-                  }}
-                >
-                  En cada alumno podrás escribir únicamente una calificación
-                  comprendida entre la mínima y la máxima configuradas.
-                </Text>
+                <>
+                  <Text
+                    style={{
+                      marginTop: 17,
+                      marginBottom: 7,
+                      color: modoOscuro ? "#e2e8f0" : "#334155",
+                      fontSize: 14,
+                      fontWeight: "600",
+                    }}
+                  >
+                    Escala de calificación
+                  </Text>
+
+                  <View style={{ flexDirection: "row" }}>
+                    <View style={{ flex: 1, marginRight: 7 }}>
+                      <Text
+                        style={{
+                          marginBottom: 6,
+                          color: modoOscuro ? "#94a3b8" : "#64748b",
+                          fontSize: 12,
+                          fontWeight: "600",
+                        }}
+                      >
+                        Calificación más baja
+                      </Text>
+
+                      <TextInput
+                        value={calificacionMinimaConfigurando}
+                        onChangeText={setCalificacionMinimaConfigurando}
+                        placeholder="0"
+                        placeholderTextColor={
+                          modoOscuro ? "#64748b" : "#94a3b8"
+                        }
+                        keyboardType="decimal-pad"
+                        autoCorrect={false}
+                        editable={!guardandoConfiguracion && !eliminandoTrabajo}
+                        selectTextOnFocus
+                        maxLength={10}
+                        style={{
+                          minHeight: 48,
+                          borderWidth: 1,
+                          borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                          borderRadius: 12,
+                          paddingHorizontal: 13,
+                          paddingVertical: 10,
+                          color: modoOscuro ? "#ffffff" : "#000000",
+                          backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                          fontSize: 16,
+                        }}
+                      />
+                    </View>
+
+                    <View style={{ flex: 1, marginLeft: 7 }}>
+                      <Text
+                        style={{
+                          marginBottom: 6,
+                          color: modoOscuro ? "#94a3b8" : "#64748b",
+                          fontSize: 12,
+                          fontWeight: "600",
+                        }}
+                      >
+                        Calificación más alta
+                      </Text>
+
+                      <TextInput
+                        value={calificacionMaximaConfigurando}
+                        onChangeText={setCalificacionMaximaConfigurando}
+                        placeholder="10"
+                        placeholderTextColor={
+                          modoOscuro ? "#64748b" : "#94a3b8"
+                        }
+                        keyboardType="decimal-pad"
+                        autoCorrect={false}
+                        editable={!guardandoConfiguracion && !eliminandoTrabajo}
+                        selectTextOnFocus
+                        maxLength={10}
+                        style={{
+                          minHeight: 48,
+                          borderWidth: 1,
+                          borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                          borderRadius: 12,
+                          paddingHorizontal: 13,
+                          paddingVertical: 10,
+                          color: modoOscuro ? "#ffffff" : "#000000",
+                          backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                          fontSize: 16,
+                        }}
+                      />
+                    </View>
+                  </View>
+
+                  <Text
+                    style={{
+                      marginTop: 10,
+                      color: modoOscuro ? "#94a3b8" : "#64748b",
+                      fontSize: 12,
+                      lineHeight: 17,
+                    }}
+                  >
+                    En cada alumno podrás escribir únicamente una calificación
+                    comprendida entre la mínima y la máxima configuradas.
+                  </Text>
+                </>
               ) : null}
 
               {tipoEvaluacionConfigurando === "verdadero_falso" ? (
@@ -2281,7 +2557,6 @@ export default function PantallaCalificaciones() {
                 </View>
               ) : null}
 
-              {/* Eliminar trabajo */}
               <Pressable
                 onPress={confirmarEliminarTrabajo}
                 disabled={guardandoConfiguracion || eliminandoTrabajo}
@@ -2317,12 +2592,7 @@ export default function PantallaCalificaciones() {
                 </Text>
               </Pressable>
 
-              <View
-                style={{
-                  marginTop: 18,
-                  flexDirection: "row",
-                }}
-              >
+              <View style={{ marginTop: 18, flexDirection: "row" }}>
                 <Pressable
                   onPress={cerrarConfiguracionTrabajo}
                   disabled={guardandoConfiguracion || eliminandoTrabajo}
@@ -2385,7 +2655,352 @@ export default function PantallaCalificaciones() {
         </View>
       </Modal>
 
-      {/* Selector de calificación para rúbrica o Verdadero/Falso */}
+      <Modal
+        visible={configurandoTotal}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={cerrarConfiguracionTotal}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 22,
+            backgroundColor: "rgba(0, 0, 0, 0.55)",
+          }}
+        >
+          <View
+            style={{
+              maxHeight: "90%",
+              backgroundColor: modoOscuro ? "#0f172a" : "#ffffff",
+              borderRadius: 20,
+            }}
+          >
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ padding: 20 }}
+              showsVerticalScrollIndicator
+            >
+              <Text
+                style={{
+                  color: modoOscuro ? "#ffffff" : "#0f172a",
+                  fontSize: 21,
+                  fontWeight: "700",
+                  textAlign: "center",
+                }}
+              >
+                Configurar total
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 7,
+                  color: modoOscuro ? "#94a3b8" : "#64748b",
+                  fontSize: 12,
+                  lineHeight: 17,
+                  textAlign: "center",
+                }}
+              >
+                Define cuánto vale cada trabajo dentro del total y la escala
+                final de calificación.
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 20,
+                  marginBottom: 8,
+                  color: modoOscuro ? "#e2e8f0" : "#334155",
+                  fontSize: 14,
+                  fontWeight: "700",
+                }}
+              >
+                Valor de cada trabajo
+              </Text>
+
+              {valoresTrabajosTotalConfigurando.length === 0 ? (
+                <Text
+                  style={{
+                    color: modoOscuro ? "#94a3b8" : "#64748b",
+                    fontSize: 13,
+                    textAlign: "center",
+                    paddingVertical: 12,
+                  }}
+                >
+                  Todavía no hay trabajos para configurar.
+                </Text>
+              ) : (
+                valoresTrabajosTotalConfigurando.map((trabajo) => (
+                  <View
+                    key={trabajo.id}
+                    style={{
+                      minHeight: 56,
+                      marginBottom: 9,
+                      borderWidth: 1,
+                      borderColor: modoOscuro ? "#334155" : "#e2e8f0",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      backgroundColor: modoOscuro ? "#1e293b" : "#f8fafc",
+                      flexDirection: "row",
+                      alignItems: "center",
+                    }}
+                  >
+                    <Text
+                      numberOfLines={2}
+                      style={{
+                        flex: 1,
+                        color: modoOscuro ? "#ffffff" : "#0f172a",
+                        fontSize: 14,
+                        fontWeight: "600",
+                        paddingRight: 10,
+                      }}
+                    >
+                      {trabajo.nombre}
+                    </Text>
+
+                    <View
+                      style={{ flexDirection: "row", alignItems: "center" }}
+                    >
+                      <TextInput
+                        value={trabajo.valor}
+                        onChangeText={(texto) =>
+                          cambiarValorTrabajoTotal(trabajo.id, texto)
+                        }
+                        placeholder="0"
+                        placeholderTextColor={
+                          modoOscuro ? "#64748b" : "#94a3b8"
+                        }
+                        keyboardType="decimal-pad"
+                        autoCorrect={false}
+                        editable={!guardandoConfiguracionTotal}
+                        selectTextOnFocus
+                        maxLength={8}
+                        style={{
+                          width: 74,
+                          minHeight: 42,
+                          borderWidth: 1,
+                          borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                          borderRadius: 10,
+                          paddingHorizontal: 8,
+                          textAlign: "center",
+                          color: modoOscuro ? "#ffffff" : "#000000",
+                          backgroundColor: modoOscuro ? "#0f172a" : "#ffffff",
+                          fontSize: 15,
+                          fontWeight: "700",
+                        }}
+                      />
+                      <Text
+                        style={{
+                          marginLeft: 5,
+                          color: modoOscuro ? "#cbd5e1" : "#475569",
+                          fontSize: 14,
+                          fontWeight: "700",
+                        }}
+                      >
+                        %
+                      </Text>
+                    </View>
+                  </View>
+                ))
+              )}
+
+              <View
+                style={{
+                  marginTop: 2,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  backgroundColor:
+                    Math.abs(sumaValoresTotalConfigurando - 100) <= 0.01 ||
+                    valoresTrabajosTotalConfigurando.length === 0
+                      ? modoOscuro
+                        ? "#052e16"
+                        : "#f0fdf4"
+                      : modoOscuro
+                        ? "#451a03"
+                        : "#fff7ed",
+                }}
+              >
+                <Text
+                  style={{
+                    textAlign: "center",
+                    color:
+                      Math.abs(sumaValoresTotalConfigurando - 100) <= 0.01 ||
+                      valoresTrabajosTotalConfigurando.length === 0
+                        ? modoOscuro
+                          ? "#86efac"
+                          : "#15803d"
+                        : modoOscuro
+                          ? "#fdba74"
+                          : "#c2410c",
+                    fontSize: 13,
+                    fontWeight: "700",
+                  }}
+                >
+                  Total asignado: {formatearValor(sumaValoresTotalConfigurando)}
+                  %
+                </Text>
+              </View>
+
+              <Text
+                style={{
+                  marginTop: 20,
+                  marginBottom: 7,
+                  color: modoOscuro ? "#e2e8f0" : "#334155",
+                  fontSize: 14,
+                  fontWeight: "700",
+                }}
+              >
+                Escala de calificación total
+              </Text>
+
+              <View style={{ flexDirection: "row" }}>
+                <View style={{ flex: 1, marginRight: 7 }}>
+                  <Text
+                    style={{
+                      marginBottom: 6,
+                      color: modoOscuro ? "#94a3b8" : "#64748b",
+                      fontSize: 12,
+                      fontWeight: "600",
+                    }}
+                  >
+                    Total más bajo
+                  </Text>
+                  <TextInput
+                    value={calificacionMinimaTotalConfigurando}
+                    onChangeText={setCalificacionMinimaTotalConfigurando}
+                    placeholder="0"
+                    placeholderTextColor={modoOscuro ? "#64748b" : "#94a3b8"}
+                    keyboardType="decimal-pad"
+                    autoCorrect={false}
+                    editable={!guardandoConfiguracionTotal}
+                    selectTextOnFocus
+                    maxLength={10}
+                    style={{
+                      minHeight: 48,
+                      borderWidth: 1,
+                      borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                      borderRadius: 12,
+                      paddingHorizontal: 13,
+                      paddingVertical: 10,
+                      color: modoOscuro ? "#ffffff" : "#000000",
+                      backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                      fontSize: 16,
+                    }}
+                  />
+                </View>
+
+                <View style={{ flex: 1, marginLeft: 7 }}>
+                  <Text
+                    style={{
+                      marginBottom: 6,
+                      color: modoOscuro ? "#94a3b8" : "#64748b",
+                      fontSize: 12,
+                      fontWeight: "600",
+                    }}
+                  >
+                    Total más alto
+                  </Text>
+                  <TextInput
+                    value={calificacionMaximaTotalConfigurando}
+                    onChangeText={setCalificacionMaximaTotalConfigurando}
+                    placeholder="10"
+                    placeholderTextColor={modoOscuro ? "#64748b" : "#94a3b8"}
+                    keyboardType="decimal-pad"
+                    autoCorrect={false}
+                    editable={!guardandoConfiguracionTotal}
+                    selectTextOnFocus
+                    maxLength={10}
+                    style={{
+                      minHeight: 48,
+                      borderWidth: 1,
+                      borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                      borderRadius: 12,
+                      paddingHorizontal: 13,
+                      paddingVertical: 10,
+                      color: modoOscuro ? "#ffffff" : "#000000",
+                      backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                      fontSize: 16,
+                    }}
+                  />
+                </View>
+              </View>
+
+              <Text
+                style={{
+                  marginTop: 10,
+                  color: modoOscuro ? "#94a3b8" : "#64748b",
+                  fontSize: 12,
+                  lineHeight: 17,
+                }}
+              >
+                Los valores de los trabajos deben sumar 100%. El Total utiliza
+                esa ponderación y después lo convierte a la escala final que
+                configures aquí.
+              </Text>
+
+              <View style={{ marginTop: 20, flexDirection: "row" }}>
+                <Pressable
+                  onPress={cerrarConfiguracionTotal}
+                  disabled={guardandoConfiguracionTotal}
+                  style={{
+                    flex: 1,
+                    minHeight: 46,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: modoOscuro ? "#475569" : "#cbd5e1",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    marginRight: 7,
+                    opacity: guardandoConfiguracionTotal ? 0.6 : 1,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: modoOscuro ? "#e2e8f0" : "#334155",
+                      fontSize: 15,
+                      fontWeight: "700",
+                    }}
+                  >
+                    Cancelar
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => void guardarConfiguracionTotal()}
+                  disabled={guardandoConfiguracionTotal}
+                  style={{
+                    flex: 1,
+                    minHeight: 46,
+                    borderRadius: 12,
+                    backgroundColor: "#2563eb",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    marginLeft: 7,
+                    opacity: guardandoConfiguracionTotal ? 0.6 : 1,
+                  }}
+                >
+                  {guardandoConfiguracionTotal ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 15,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Guardar
+                    </Text>
+                  )}
+                </Pressable>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       <Modal
         visible={seleccionCalificacion !== null}
         transparent
