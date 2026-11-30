@@ -1,17 +1,26 @@
 import {
-    asegurarEsquemaSalidas,
-    eliminarPermisoSalida,
-    guardarPermisoSalida,
-    obtenerPermisosSalida,
-    registrarEscaneoSalida,
-    type AlumnoSalida,
-    type PermisoSalida,
+  actualizarRegistroSalida,
+  asegurarEsquemaSalidas,
+  eliminarPermisoSalida,
+  eliminarRegistroSalida,
+  guardarPermisoSalida,
+  obtenerFilaEspera,
+  obtenerPermisosSalida,
+  obtenerRegistrosSalidas,
+  obtenerSalidaAbiertaAlumno,
+  obtenerSolicitudEsperaAlumno,
+  registrarEscaneoSalida,
+  registrarRegresoSalida,
+  type AlumnoSalida,
+  type PermisoSalida,
+  type RegistroSalida,
+  type SolicitudEspera,
 } from "@/lib/salidas";
 import {
-    faArrowLeft,
-    faDoorOpen,
-    faMoon,
-    faSun,
+  faArrowLeft,
+  faDoorOpen,
+  faMoon,
+  faSun,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -26,14 +35,14 @@ import { useColorScheme } from "nativewind";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    Modal,
-    Pressable,
-    ScrollView,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Path, Rect } from "react-native-svg";
@@ -48,6 +57,47 @@ type ParametrosSalidas = {
 
 type EtapaEscaneo = "alumno" | "permiso";
 type FormatoExportacionQR = "pdf" | "imagen";
+
+const formatearFechaHoraParaEditar = (valor: string | null) => {
+  if (!valor) return "";
+  const fecha = new Date(valor);
+  if (Number.isNaN(fecha.getTime())) return "";
+  const dos = (numero: number) => String(numero).padStart(2, "0");
+  return (
+    `${fecha.getFullYear()}-${dos(fecha.getMonth() + 1)}-${dos(fecha.getDate())} ` +
+    `${dos(fecha.getHours())}:${dos(fecha.getMinutes())}`
+  );
+};
+
+const convertirFechaHoraAISO = (valor: string): string | null => {
+  if (!valor.trim()) return null;
+  const normalizado = valor.trim().replace(" ", "T");
+  const texto = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalizado)
+    ? `${normalizado}:00`
+    : normalizado;
+  const fecha = new Date(texto);
+  return Number.isNaN(fecha.getTime()) ? null : fecha.toISOString();
+};
+
+const formatearFechaRegistro = (valor: string) => {
+  const fecha = new Date(valor);
+  if (Number.isNaN(fecha.getTime())) return "Fecha no disponible";
+  return fecha.toLocaleDateString("es-MX", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+};
+
+const formatearHoraRegistro = (valor: string | null) => {
+  if (!valor) return "Pendiente";
+  const fecha = new Date(valor);
+  if (Number.isNaN(fecha.getTime())) return "No disponible";
+  return fecha.toLocaleTimeString("es-MX", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -304,6 +354,17 @@ export default function PantallaSalidas() {
 
   const [permisos, setPermisos] = useState<PermisoSalida[]>([]);
   const [cargandoPermisos, setCargandoPermisos] = useState(true);
+  const [registros, setRegistros] = useState<RegistroSalida[]>([]);
+  const [filaEspera, setFilaEspera] = useState<SolicitudEspera[]>([]);
+  const [cargandoRegistros, setCargandoRegistros] = useState(true);
+  const [mostrarModalRegistro, setMostrarModalRegistro] = useState(false);
+  const [registroEditando, setRegistroEditando] =
+    useState<RegistroSalida | null>(null);
+  const [nombreAlumnoRegistro, setNombreAlumnoRegistro] = useState("");
+  const [nombrePermisoRegistro, setNombrePermisoRegistro] = useState("");
+  const [fechaSalidaRegistro, setFechaSalidaRegistro] = useState("");
+  const [fechaRegresoRegistro, setFechaRegresoRegistro] = useState("");
+  const [guardandoRegistro, setGuardandoRegistro] = useState(false);
   const [mostrarModalPermiso, setMostrarModalPermiso] = useState(false);
   const [permisoEditando, setPermisoEditando] = useState<PermisoSalida | null>(
     null,
@@ -353,9 +414,30 @@ export default function PantallaSalidas() {
     }
   }, [idClase]);
 
+  const cargarHistorial = useCallback(async () => {
+    if (!idClase) {
+      setCargandoRegistros(false);
+      return;
+    }
+    try {
+      const [registrosGuardados, filaGuardada] = await Promise.all([
+        obtenerRegistrosSalidas(idClase),
+        obtenerFilaEspera(idClase),
+      ]);
+      setRegistros(registrosGuardados);
+      setFilaEspera(filaGuardada);
+    } catch (error) {
+      console.error("Error al cargar el historial de salidas:", error);
+      Alert.alert("Error", "No fue posible cargar el historial de salidas.");
+    } finally {
+      setCargandoRegistros(false);
+    }
+  }, [idClase]);
+
   useEffect(() => {
     void cargarPermisos();
-  }, [cargarPermisos]);
+    void cargarHistorial();
+  }, [cargarPermisos, cargarHistorial]);
 
   const reproducirResultado = useCallback((correcto: boolean) => {
     void Haptics.notificationAsync(
@@ -379,6 +461,20 @@ export default function PantallaSalidas() {
           language: "es-MX",
         });
       });
+  }, []);
+
+  const reproducirAvisoEspera = useCallback(() => {
+    void Haptics.notificationAsync(
+      Haptics.NotificationFeedbackType.Error,
+    ).catch(() => undefined);
+    void Speech.stop()
+      .then(() => {
+        Speech.speak(
+          "No puedes salir del salón porque otro alumno salió, espera tu turno.",
+          { language: "es-MX", rate: 0.95, pitch: 0.9 },
+        );
+      })
+      .catch(() => undefined);
   }, []);
 
   const abrirEscaner = useCallback(async () => {
@@ -419,7 +515,7 @@ export default function PantallaSalidas() {
       setEtapaEscaneo("alumno");
       setAlumnoEscaneado(null);
       setMensajeEscaneo(
-        "Primero escanea el código QR del alumno. Después escanea el código QR del permiso. Para registrar el regreso, vuelve a escanear ambos códigos en el mismo orden.",
+        "Para salir, escanea primero el QR del alumno y después el QR del permiso. Para registrar su regreso, basta con escanear nuevamente el QR del alumno.",
       );
       setMostrarEscaner(true);
     } catch (error) {
@@ -505,11 +601,47 @@ export default function PantallaSalidas() {
             return;
           }
 
+          // Si el alumno ya está fuera, escanear solamente su QR registra el regreso.
+          const salidaAbierta = await obtenerSalidaAbiertaAlumno(
+            idClase,
+            alumno.id,
+          );
+          if (salidaAbierta) {
+            const resultadoRegreso = await registrarRegresoSalida({
+              idClase,
+              idAlumno: alumno.id,
+            });
+
+            if (resultadoRegreso) {
+              reproducirResultado(true);
+              let mensaje = `Regreso registrado: ${alumno.nombre}.`;
+              if (resultadoRegreso.siguiente) {
+                mensaje += ` Siguiente en la fila de espera: ${resultadoRegreso.siguiente.alumno_nombre}.`;
+                mensaje += resultadoRegreso.puedeSalirSiguiente
+                  ? " Ya puede acercarse para escanear su código QR y el permiso."
+                  : " Debe esperar a que haya espacio para salir.";
+              } else {
+                mensaje += " No hay alumnos en la fila de espera.";
+              }
+              setAlumnoEscaneado(null);
+              setEtapaEscaneo("alumno");
+              setMensajeEscaneo(mensaje);
+              void cargarHistorial();
+              return;
+            }
+          }
+
+          const solicitudEspera = await obtenerSolicitudEsperaAlumno(
+            idClase,
+            alumno.id,
+          );
           reproducirResultado(true);
           setAlumnoEscaneado(alumno);
           setEtapaEscaneo("permiso");
           setMensajeEscaneo(
-            `Alumno identificado: ${alumno.nombre}. Ahora escanea el código QR del permiso para salir del salón.`,
+            solicitudEspera
+              ? `Alumno identificado: ${alumno.nombre}. Ya está en la fila de espera, posición ${solicitudEspera.posicion}. Escanea el permiso para confirmar el intento de salida.`
+              : `Alumno identificado: ${alumno.nombre}. Ahora escanea el código QR del permiso para salir del salón.`,
           );
           return;
         }
@@ -529,24 +661,15 @@ export default function PantallaSalidas() {
               p.descripcion,
               p.created_at,
               p.updated_at,
-              p.activo
+              p.activo,
+              p.es_urgencia
             FROM permisos_salida AS p
             WHERE p.id = ?
               AND p.clase_id = ?
-              AND (
-                p.activo = 1
-                OR EXISTS (
-                  SELECT 1
-                  FROM registros_salidas AS r
-                  WHERE r.clase_id = p.clase_id
-                    AND r.alumno_id = ?
-                    AND r.permiso_id = p.id
-                    AND r.fecha_regreso IS NULL
-                )
-              )
+              AND p.activo = 1
             LIMIT 1;
           `,
-          [idQR, idClase, alumnoEscaneado.id],
+          [idQR, idClase],
         );
 
         if (!permiso) {
@@ -557,7 +680,7 @@ export default function PantallaSalidas() {
           return;
         }
 
-        const movimiento = await registrarEscaneoSalida({
+        const resultado = await registrarEscaneoSalida({
           idClase,
           idAlumno: alumnoEscaneado.id,
           nombreAlumno: alumnoEscaneado.nombre,
@@ -565,18 +688,26 @@ export default function PantallaSalidas() {
           nombrePermiso: permiso.nombre,
         });
 
-        reproducirResultado(true);
-
-        if (movimiento === "salida") {
+        if (resultado.tipo === "espera") {
+          reproducirAvisoEspera();
           setMensajeEscaneo(
-            `Salida registrada: ${alumnoEscaneado.nombre} · ${permiso.nombre}. Cuando regrese, escanea nuevamente al mismo alumno y el mismo permiso.`,
+            `No puedes salir del salón porque otro alumno salió, espera tu turno. Tu posición en la fila de espera es ${resultado.posicion}.`,
+          );
+        } else if (resultado.tipo === "ya_fuera") {
+          reproducirResultado(false);
+          setMensajeEscaneo(
+            `${alumnoEscaneado.nombre} ya tiene una salida registrada. Escanea su código QR para registrar su regreso.`,
           );
         } else {
+          reproducirResultado(true);
           setMensajeEscaneo(
-            `Regreso registrado: ${alumnoEscaneado.nombre} · ${permiso.nombre}.`,
+            resultado.limite === 2
+              ? `Salida de urgencia registrada: ${alumnoEscaneado.nombre} · ${permiso.nombre}. Con este permiso pueden estar fuera hasta dos alumnos.`
+              : `Salida registrada: ${alumnoEscaneado.nombre} · ${permiso.nombre}. Para registrar su regreso, escanea solamente el QR del alumno.`,
           );
         }
 
+        void cargarHistorial();
         setAlumnoEscaneado(null);
         setEtapaEscaneo("alumno");
       } catch (error) {
@@ -602,7 +733,9 @@ export default function PantallaSalidas() {
       etapaEscaneo,
       idClase,
       mostrarEscaner,
+      reproducirAvisoEspera,
       reproducirResultado,
+      cargarHistorial,
     ],
   );
 
@@ -688,6 +821,112 @@ export default function PantallaSalidas() {
               } catch (error) {
                 console.error("Error al eliminar el permiso:", error);
                 Alert.alert("Error", "No fue posible eliminar el permiso.");
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const abrirEdicionRegistro = (registro: RegistroSalida) => {
+    setRegistroEditando(registro);
+    setNombreAlumnoRegistro(registro.alumno_nombre);
+    setNombrePermisoRegistro(registro.permiso_nombre);
+    setFechaSalidaRegistro(formatearFechaHoraParaEditar(registro.fecha_salida));
+    setFechaRegresoRegistro(
+      formatearFechaHoraParaEditar(registro.fecha_regreso),
+    );
+    setMostrarModalRegistro(true);
+  };
+
+  const cerrarModalRegistro = () => {
+    if (guardandoRegistro) return;
+    setMostrarModalRegistro(false);
+    setRegistroEditando(null);
+    setNombreAlumnoRegistro("");
+    setNombrePermisoRegistro("");
+    setFechaSalidaRegistro("");
+    setFechaRegresoRegistro("");
+  };
+
+  const guardarCambiosRegistro = async () => {
+    if (!registroEditando) return;
+    const nombreAlumno = nombreAlumnoRegistro.trim();
+    const nombrePermiso = nombrePermisoRegistro.trim();
+    const fechaSalida = convertirFechaHoraAISO(fechaSalidaRegistro);
+    const fechaRegreso = fechaRegresoRegistro.trim()
+      ? convertirFechaHoraAISO(fechaRegresoRegistro)
+      : null;
+
+    if (!nombreAlumno || !nombrePermiso) {
+      Alert.alert("Faltan datos", "Escribe el nombre del alumno y el permiso.");
+      return;
+    }
+    if (!fechaSalida) {
+      Alert.alert(
+        "Fecha incorrecta",
+        "La hora de salida debe tener el formato AAAA-MM-DD HH:mm.",
+      );
+      return;
+    }
+    if (fechaRegresoRegistro.trim() && !fechaRegreso) {
+      Alert.alert(
+        "Fecha incorrecta",
+        "La hora de entrada debe tener el formato AAAA-MM-DD HH:mm o dejarse vacía si aún no regresa.",
+      );
+      return;
+    }
+    if (
+      fechaRegreso &&
+      new Date(fechaRegreso).getTime() < new Date(fechaSalida).getTime()
+    ) {
+      Alert.alert(
+        "Fechas incorrectas",
+        "La hora de entrada no puede ser anterior a la hora de salida.",
+      );
+      return;
+    }
+
+    setGuardandoRegistro(true);
+    try {
+      await actualizarRegistroSalida(idClase, registroEditando.id, {
+        alumnoNombre: nombreAlumno,
+        permisoNombre: nombrePermiso,
+        fechaSalida,
+        fechaRegreso,
+      });
+      await cargarHistorial();
+      setMostrarModalRegistro(false);
+      setRegistroEditando(null);
+    } catch (error) {
+      console.error("Error al editar el registro de salida:", error);
+      Alert.alert("Error", "No fue posible actualizar el registro.");
+    } finally {
+      setGuardandoRegistro(false);
+    }
+  };
+
+  const confirmarEliminarRegistro = (registro: RegistroSalida) => {
+    Alert.alert(
+      "Eliminar registro",
+      `¿Deseas eliminar el registro de salida de ${registro.alumno_nombre}?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              try {
+                await eliminarRegistroSalida(idClase, registro.id);
+                await cargarHistorial();
+              } catch (error) {
+                console.error(
+                  "Error al eliminar el registro de salida:",
+                  error,
+                );
+                Alert.alert("Error", "No fue posible eliminar el registro.");
               }
             })();
           },
@@ -981,6 +1220,11 @@ export default function PantallaSalidas() {
                     <Text className="mt-1 text-sm leading-5 text-slate-600 dark:text-slate-300">
                       {permiso.descripcion || "Sin descripción"}
                     </Text>
+                    {permiso.es_urgencia === 1 ? (
+                      <Text className="mt-2 text-xs font-extrabold text-amber-600 dark:text-amber-300">
+                        PERMISO PRECARGADO · HASTA 2 ALUMNOS FUERA
+                      </Text>
+                    ) : null}
                     <Text
                       selectable
                       className="mt-2 text-[10px] text-slate-400 dark:text-slate-500"
@@ -989,26 +1233,28 @@ export default function PantallaSalidas() {
                     </Text>
 
                     <View className="mt-4 flex-row flex-wrap gap-2">
-                      <Pressable
-                        onPress={() => abrirEdicionPermiso(permiso)}
-                        accessibilityRole="button"
-                        className="min-h-10 flex-1 items-center justify-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
-                      >
-                        <Text className="text-xs font-bold text-white">
-                          Editar
-                        </Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => confirmarEliminarPermiso(permiso)}
-                        accessibilityRole="button"
-                        className="min-h-10 flex-1 items-center justify-center rounded-lg bg-red-600 px-3 py-2 active:opacity-70"
-                      >
-                        <Text className="text-xs font-bold text-white">
-                          Eliminar
-                        </Text>
-                      </Pressable>
-
+                      {permiso.es_urgencia !== 1 ? (
+                        <Pressable
+                          onPress={() => abrirEdicionPermiso(permiso)}
+                          accessibilityRole="button"
+                          className="min-h-10 flex-1 items-center justify-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
+                        >
+                          <Text className="text-xs font-bold text-white">
+                            Editar
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {permiso.es_urgencia !== 1 ? (
+                        <Pressable
+                          onPress={() => confirmarEliminarPermiso(permiso)}
+                          accessibilityRole="button"
+                          className="min-h-10 flex-1 items-center justify-center rounded-lg bg-red-600 px-3 py-2 active:opacity-70"
+                        >
+                          <Text className="text-xs font-bold text-white">
+                            Eliminar
+                          </Text>
+                        </Pressable>
+                      ) : null}
                       <Pressable
                         onPress={() => abrirCodigoQRPermiso(permiso)}
                         accessibilityRole="button"
@@ -1023,9 +1269,304 @@ export default function PantallaSalidas() {
                 ))}
               </View>
             )}
+
+            <View className="mt-8">
+              <Text className="text-lg font-extrabold text-black dark:text-white">
+                Fila de espera
+              </Text>
+              <Text className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Los alumnos aparecen en el orden en que solicitaron salir.
+              </Text>
+              {cargandoRegistros ? (
+                <ActivityIndicator
+                  color="#2563eb"
+                  size="small"
+                  style={{ marginTop: 16 }}
+                />
+              ) : filaEspera.length === 0 ? (
+                <View className="mt-3 rounded-xl border border-dashed border-slate-300 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+                  <Text className="text-center text-sm text-slate-500 dark:text-slate-400">
+                    No hay alumnos esperando.
+                  </Text>
+                </View>
+              ) : (
+                <View className="mt-3 gap-2">
+                  {filaEspera.map((solicitud, indice) => (
+                    <View
+                      key={solicitud.id}
+                      className="rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950"
+                    >
+                      <Text className="text-sm font-extrabold text-amber-900 dark:text-amber-100">
+                        {indice + 1}. {solicitud.alumno_nombre}
+                      </Text>
+                      <Text className="mt-1 text-xs text-amber-800 dark:text-amber-200">
+                        Permiso: {solicitud.permiso_nombre}
+                        {solicitud.es_urgencia === 1 ? " · Urgencia" : ""}
+                      </Text>
+                      <Text className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                        Solicitud:{" "}
+                        {formatearFechaRegistro(solicitud.fecha_solicitud)} ·{" "}
+                        {formatearHoraRegistro(solicitud.fecha_solicitud)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+
+            <View className="mt-8">
+              <Text className="text-lg font-extrabold text-black dark:text-white">
+                Registro de salidas
+              </Text>
+              <Text className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Historial ordenado por fecha, mes y día.
+              </Text>
+              {cargandoRegistros ? (
+                <ActivityIndicator
+                  color="#2563eb"
+                  size="large"
+                  style={{ marginTop: 18 }}
+                />
+              ) : registros.length === 0 ? (
+                <View className="mt-3 rounded-xl border border-dashed border-slate-300 bg-white p-5 dark:border-slate-700 dark:bg-slate-800">
+                  <Text className="text-center text-sm text-slate-500 dark:text-slate-400">
+                    Todavía no hay alumnos registrados en las salidas.
+                  </Text>
+                </View>
+              ) : (
+                <View className="mt-3 gap-3">
+                  {registros.map((registro, indice) => (
+                    <View
+                      key={registro.id}
+                      className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <View className="flex-row items-center justify-between">
+                        <Text className="text-xs font-extrabold text-blue-700 dark:text-blue-300">
+                          NP: {indice + 1}
+                        </Text>
+                        <Text className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          {formatearFechaRegistro(registro.fecha_salida)}
+                        </Text>
+                      </View>
+                      <Text className="mt-2 text-base font-extrabold text-slate-900 dark:text-white">
+                        {registro.alumno_nombre}
+                      </Text>
+                      <Text className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                        Permiso: {registro.permiso_nombre}
+                      </Text>
+                      <Text className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                        Hora de salida:{" "}
+                        {formatearHoraRegistro(registro.fecha_salida)}
+                      </Text>
+                      <Text className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                        Hora de entrada:{" "}
+                        {formatearHoraRegistro(registro.fecha_regreso)}
+                      </Text>
+                      <View className="mt-4 flex-row gap-2">
+                        <Pressable
+                          onPress={() => abrirEdicionRegistro(registro)}
+                          accessibilityRole="button"
+                          className="min-h-10 flex-1 items-center justify-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
+                        >
+                          <Text className="text-xs font-bold text-white">
+                            Editar
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => confirmarEliminarRegistro(registro)}
+                          accessibilityRole="button"
+                          className="min-h-10 flex-1 items-center justify-center rounded-lg bg-red-600 px-3 py-2 active:opacity-70"
+                        >
+                          <Text className="text-xs font-bold text-white">
+                            Eliminar
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
           </View>
         </ScrollView>
       </SafeAreaView>
+
+      <Modal
+        visible={mostrarModalRegistro}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={cerrarModalRegistro}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 18,
+            backgroundColor: "rgba(0,0,0,0.60)",
+          }}
+        >
+          <View
+            style={{
+              maxHeight: "90%",
+              borderRadius: 20,
+              backgroundColor: colorFondo,
+              padding: 19,
+            }}
+          >
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text
+                style={{
+                  color: colorTexto,
+                  fontSize: 20,
+                  fontWeight: "800",
+                  textAlign: "center",
+                }}
+              >
+                Editar registro de salida
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 15,
+                  marginBottom: 6,
+                  color: colorTexto,
+                  fontSize: 13,
+                  fontWeight: "700",
+                }}
+              >
+                Nombre del alumno
+              </Text>
+              <TextInput
+                value={nombreAlumnoRegistro}
+                onChangeText={setNombreAlumnoRegistro}
+                maxLength={150}
+                placeholder="Nombre del alumno"
+                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: colorBorde,
+                  borderRadius: 10,
+                  backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                  color: colorTexto,
+                  paddingHorizontal: 11,
+                }}
+              />
+
+              <Text
+                style={{
+                  marginTop: 13,
+                  marginBottom: 6,
+                  color: colorTexto,
+                  fontSize: 13,
+                  fontWeight: "700",
+                }}
+              >
+                Permiso
+              </Text>
+              <TextInput
+                value={nombrePermisoRegistro}
+                onChangeText={setNombrePermisoRegistro}
+                maxLength={100}
+                placeholder="Nombre del permiso"
+                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: colorBorde,
+                  borderRadius: 10,
+                  backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                  color: colorTexto,
+                  paddingHorizontal: 11,
+                }}
+              />
+
+              <Text
+                style={{
+                  marginTop: 13,
+                  marginBottom: 6,
+                  color: colorTexto,
+                  fontSize: 13,
+                  fontWeight: "700",
+                }}
+              >
+                Hora de salida (AAAA-MM-DD HH:mm)
+              </Text>
+              <TextInput
+                value={fechaSalidaRegistro}
+                onChangeText={setFechaSalidaRegistro}
+                autoCapitalize="none"
+                placeholder="2026-11-30 08:30"
+                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: colorBorde,
+                  borderRadius: 10,
+                  backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                  color: colorTexto,
+                  paddingHorizontal: 11,
+                }}
+              />
+
+              <Text
+                style={{
+                  marginTop: 13,
+                  marginBottom: 6,
+                  color: colorTexto,
+                  fontSize: 13,
+                  fontWeight: "700",
+                }}
+              >
+                Hora de entrada (dejar vacía si no ha regresado)
+              </Text>
+              <TextInput
+                value={fechaRegresoRegistro}
+                onChangeText={setFechaRegresoRegistro}
+                autoCapitalize="none"
+                placeholder="2026-11-30 08:45"
+                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: colorBorde,
+                  borderRadius: 10,
+                  backgroundColor: modoOscuro ? "#1e293b" : "#ffffff",
+                  color: colorTexto,
+                  paddingHorizontal: 11,
+                }}
+              />
+
+              <Pressable
+                onPress={() => void guardarCambiosRegistro()}
+                disabled={guardandoRegistro}
+                className="mt-5 min-h-12 items-center justify-center rounded-xl bg-blue-600 px-4 py-3 active:opacity-70"
+                style={{ opacity: guardandoRegistro ? 0.6 : 1 }}
+              >
+                {guardandoRegistro ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text className="text-sm font-extrabold text-white">
+                    Guardar cambios
+                  </Text>
+                )}
+              </Pressable>
+              <Pressable
+                onPress={cerrarModalRegistro}
+                disabled={guardandoRegistro}
+                className="mt-2 min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 dark:border-slate-600"
+              >
+                <Text
+                  style={{ color: colorTexto, fontSize: 14, fontWeight: "700" }}
+                >
+                  Cancelar
+                </Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={mostrarModalPermiso}
@@ -1390,9 +1931,9 @@ export default function PantallaSalidas() {
               textAlign: "center",
             }}
           >
-            Primero escanea el código QR del alumno. Después escanea el código
-            QR del permiso. Para registrar la salida y el regreso, escanea ambos
-            códigos dos veces: una al salir y otra al regresar.
+            Para registrar una salida, escanea el QR del alumno y después el QR
+            del permiso. Para registrar su regreso, basta con escanear
+            nuevamente el QR del alumno.
           </Text>
 
           <View
@@ -1514,7 +2055,9 @@ export default function PantallaSalidas() {
               color:
                 mensajeEscaneo.includes("incorrecto") ||
                 mensajeEscaneo.includes("no encontrado") ||
-                mensajeEscaneo.includes("No fue")
+                mensajeEscaneo.includes("No fue") ||
+                mensajeEscaneo.includes("No puedes salir") ||
+                mensajeEscaneo.includes("espera tu turno")
                   ? "#fca5a5"
                   : "#cbd5e1",
               fontSize: 12,
