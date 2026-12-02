@@ -7,7 +7,10 @@ import {
   faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Print from "expo-print";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -20,8 +23,10 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import * as XLSX from "xlsx";
 
 type ParametrosAsistencias = {
   id?: string | string[];
@@ -53,6 +58,8 @@ type RegistroAsistencia = {
   estado: string;
 };
 
+type FormatoExportacionAsistencia = "pdf" | "word" | "excel";
+
 const DIAS_SEMANA = [
   "Lunes",
   "Martes",
@@ -77,10 +84,6 @@ const MESES = [
   "Noviembre",
   "Diciembre",
 ];
-
-const ANCHO_NUMERO = 55;
-const ANCHO_NOMBRE = 200;
-const ANCHO_ESTADO = 140;
 
 const normalizarTexto = (texto: string) => {
   return texto
@@ -142,8 +145,26 @@ const formatearFechaLarga = (fecha: Date) => {
   return `${obtenerNombreDia(fecha)}, ${fecha.getDate()} de ${MESES[fecha.getMonth()]} de ${fecha.getFullYear()}`;
 };
 
+const escaparTextoExportacion = (valor: string) => {
+  return valor
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+};
+
+const normalizarNombreArchivoExportacion = (valor: string) => {
+  return (
+    normalizarTexto(valor)
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "clase"
+  );
+};
+
 export default function PantallaAsistencias() {
   const router = useRouter();
+  const { width: anchoPantalla } = useWindowDimensions();
   const parametros = useLocalSearchParams<ParametrosAsistencias>();
   const { colorScheme, toggleColorScheme } = useColorScheme();
   const modoOscuro = colorScheme === "dark";
@@ -192,6 +213,17 @@ export default function PantallaAsistencias() {
   const [indiceAlumnoPase, setIndiceAlumnoPase] = useState(0);
   const [seleccionOtroVisible, setSeleccionOtroVisible] = useState(false);
   const procesandoPaseRef = useRef(false);
+
+  const [asistenciaEditando, setAsistenciaEditando] = useState<Alumno | null>(
+    null,
+  );
+  const [modalEditarAsistenciaVisible, setModalEditarAsistenciaVisible] =
+    useState(false);
+  const [estadoEdicion, setEstadoEdicion] = useState<EstadoAsistencia | "">("");
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const [modalExportarAsistenciasVisible, setModalExportarAsistenciasVisible] =
+    useState(false);
+  const [exportandoAsistencias, setExportandoAsistencias] = useState(false);
 
   const obtenerParametro = (
     parametro: string | string[] | undefined,
@@ -450,7 +482,7 @@ export default function PantallaAsistencias() {
             registro.estado.startsWith("otro:")
           ) {
             const clave = crearClaveAsistencia(registro.alumno, registro.fecha);
-            asistenciasCargadas[clave] = registro.estado;
+            asistenciasCargadas[clave] = registro.estado as EstadoAsistencia;
           }
         });
 
@@ -732,6 +764,266 @@ export default function PantallaAsistencias() {
     }
   };
 
+  const abrirEdicionAsistencia = (alumno: Alumno) => {
+    const clave = crearClaveAsistencia(alumno.id, fechaSeleccionadaTexto);
+    setAsistenciaEditando(alumno);
+    setEstadoEdicion(asistencias[clave] ?? "");
+    setModalEditarAsistenciaVisible(true);
+  };
+
+  const cerrarEdicionAsistencia = () => {
+    if (guardandoEdicion) {
+      return;
+    }
+
+    setModalEditarAsistenciaVisible(false);
+    setAsistenciaEditando(null);
+    setEstadoEdicion("");
+  };
+
+  const guardarEdicionAsistencia = async () => {
+    if (!asistenciaEditando || !estadoEdicion || guardandoEdicion) {
+      if (!estadoEdicion) {
+        Alert.alert(
+          "Selecciona un estado",
+          "Elige el estado de asistencia que deseas guardar.",
+        );
+      }
+      return;
+    }
+
+    setGuardandoEdicion(true);
+    try {
+      const guardado = await guardarAsistencia(
+        asistenciaEditando,
+        fechaSeleccionada,
+        estadoEdicion,
+      );
+
+      if (guardado) {
+        setModalEditarAsistenciaVisible(false);
+        setAsistenciaEditando(null);
+        setEstadoEdicion("");
+      }
+    } finally {
+      setGuardandoEdicion(false);
+    }
+  };
+
+  const eliminarAsistenciaEditada = () => {
+    if (!asistenciaEditando || guardandoEdicion) {
+      return;
+    }
+
+    const alumno = asistenciaEditando;
+    const fechaTexto = fechaSeleccionadaTexto;
+    const clave = crearClaveAsistencia(alumno.id, fechaTexto);
+
+    if (!asistencias[clave]) {
+      cerrarEdicionAsistencia();
+      return;
+    }
+
+    Alert.alert(
+      "Eliminar asistencia",
+      `¿Quieres eliminar el registro de ${alumno.nombre} del ${formatearFechaLarga(fechaSeleccionada)}?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              setGuardandoEdicion(true);
+              setCeldasGuardando((actuales) => ({
+                ...actuales,
+                [clave]: true,
+              }));
+
+              try {
+                const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+                await ejecutarConTiempoMaximo(
+                  db.runAsync(
+                    `
+                      DELETE FROM asistencias
+                      WHERE alumno = ? AND clase = ? AND fecha = ?;
+                    `,
+                    [alumno.id, idClase, fechaTexto],
+                  ),
+                );
+
+                actualizarAsistenciaLocal(clave, undefined);
+                setModalEditarAsistenciaVisible(false);
+                setAsistenciaEditando(null);
+                setEstadoEdicion("");
+              } catch (error) {
+                console.error("Error al eliminar asistencia:", error);
+                Alert.alert(
+                  "Error",
+                  "No fue posible eliminar el registro de asistencia.",
+                );
+              } finally {
+                setCeldasGuardando((actuales) => {
+                  const nuevas = { ...actuales };
+                  delete nuevas[clave];
+                  return nuevas;
+                });
+                setGuardandoEdicion(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const exportarAsistencias = async (formato: FormatoExportacionAsistencia) => {
+    if (exportandoAsistencias) {
+      return;
+    }
+
+    if (alumnos.length === 0) {
+      Alert.alert("Sin alumnos", "No hay alumnos para exportar.");
+      return;
+    }
+
+    setExportandoAsistencias(true);
+
+    try {
+      const disponible = await Sharing.isAvailableAsync();
+      if (!disponible) {
+        throw new Error(
+          "La función para compartir archivos no está disponible.",
+        );
+      }
+
+      const fechaLarga = formatearFechaLarga(fechaSeleccionada);
+      const registros = alumnos.map((alumno, indice) => {
+        const clave = crearClaveAsistencia(alumno.id, fechaSeleccionadaTexto);
+        return {
+          numero: alumno.posicion > 0 ? alumno.posicion : indice + 1,
+          nombre: alumno.nombre,
+          estado: obtenerEtiquetaEstado(asistencias[clave]),
+        };
+      });
+
+      const filasHtml = registros
+        .map(
+          (registro) =>
+            `<tr><td>${registro.numero}</td><td>${escaparTextoExportacion(registro.nombre)}</td><td>${escaparTextoExportacion(registro.estado)}</td></tr>`,
+        )
+        .join("");
+
+      const escuela = obtenerParametro(parametros.escuela, "");
+      const grupo = obtenerParametro(parametros.grupo, "");
+      const datosContexto = [
+        escuela
+          ? `<p><strong>Escuela:</strong> ${escaparTextoExportacion(escuela)}</p>`
+          : "",
+        grupo
+          ? `<p><strong>Grupo:</strong> ${escaparTextoExportacion(grupo)}</p>`
+          : "",
+      ].join("");
+
+      const html =
+        '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/><title>Asistencia</title>' +
+        "<style>" +
+        "@page{size:A4 portrait;margin:14mm;}body{font-family:Arial,Helvetica,sans-serif;color:#0f172a;margin:0;}h1{font-size:22px;text-align:center;color:#1d4ed8;margin:0 0 5px;}h2{font-size:17px;text-align:center;margin:0 0 8px;}p{font-size:11px;margin:4px 0;text-align:center;color:#475569;}table{width:100%;border-collapse:collapse;margin-top:18px;}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:11px;}th{background:#dbeafe;color:#1e3a8a;}tr{page-break-inside:avoid;}" +
+        "</style></head><body><h1>Dory Teacher</h1><h2>" +
+        escaparTextoExportacion(nombreClase) +
+        " · Asistencias</h2><p>" +
+        escaparTextoExportacion(fechaLarga) +
+        "</p>" +
+        datosContexto +
+        "<table><thead><tr><th style='width:12%'>N.º</th><th>Alumno</th><th style='width:30%'>Estado</th></tr></thead><tbody>" +
+        filasHtml +
+        "</tbody></table></body></html>";
+
+      const nombreBase =
+        "asistencia_" +
+        normalizarNombreArchivoExportacion(nombreClase) +
+        "_" +
+        fechaSeleccionadaTexto;
+
+      if (formato === "pdf") {
+        const archivoPDF = await Print.printToFileAsync({
+          html,
+          width: 595,
+          height: 842,
+        });
+
+        await Sharing.shareAsync(archivoPDF.uri, {
+          mimeType: "application/pdf",
+          dialogTitle: "Compartir asistencia en PDF",
+        });
+        setModalExportarAsistenciasVisible(false);
+        return;
+      }
+
+      const directorio =
+        FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+      if (!directorio) {
+        throw new Error("No se encontró una carpeta para guardar el archivo.");
+      }
+
+      if (formato === "word") {
+        const rutaArchivo = directorio + nombreBase + ".doc";
+        await FileSystem.writeAsStringAsync(rutaArchivo, html, {
+          encoding: "utf8",
+        });
+
+        await Sharing.shareAsync(rutaArchivo, {
+          mimeType: "application/msword",
+          dialogTitle: "Compartir asistencia en Word",
+        });
+        setModalExportarAsistenciasVisible(false);
+        return;
+      }
+
+      const filasExcel: (string | number)[][] = [
+        ["Dory Teacher"],
+        ["Clase", nombreClase],
+        ["Fecha", fechaLarga],
+      ];
+      if (escuela) filasExcel.push(["Escuela", escuela]);
+      if (grupo) filasExcel.push(["Grupo", grupo]);
+      filasExcel.push([]);
+      filasExcel.push(["N.º", "Alumno", "Estado"]);
+      registros.forEach((registro) => {
+        filasExcel.push([registro.numero, registro.nombre, registro.estado]);
+      });
+
+      const hoja = XLSX.utils.aoa_to_sheet(filasExcel);
+      hoja["!cols"] = [{ wch: 8 }, { wch: 34 }, { wch: 24 }];
+      const libro = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(libro, hoja, "Asistencia");
+      const contenidoBase64 = XLSX.write(libro, {
+        bookType: "xlsx",
+        type: "base64",
+      });
+      const rutaArchivo = directorio + nombreBase + ".xlsx";
+
+      await FileSystem.writeAsStringAsync(rutaArchivo, contenidoBase64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      await Sharing.shareAsync(rutaArchivo, {
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        dialogTitle: "Compartir asistencia en Excel",
+      });
+      setModalExportarAsistenciasVisible(false);
+    } catch (error) {
+      console.error("Error al exportar asistencias:", error);
+      Alert.alert(
+        "Error al exportar",
+        "No fue posible generar o compartir el archivo de asistencia. Inténtalo nuevamente.",
+      );
+    } finally {
+      setExportandoAsistencias(false);
+    }
+  };
+
   const avanzarPaseAsistencia = () => {
     setSeleccionOtroVisible(false);
 
@@ -817,7 +1109,14 @@ export default function PantallaAsistencias() {
     setSeleccionOtroVisible(false);
   };
 
-  const anchoTabla = ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_ESTADO;
+  const anchoTablaDisponible = Math.max(240, anchoPantalla - 40);
+  const anchoNumeroTabla = 42;
+  const anchoEstadoTabla = 112;
+  const anchoNombreTabla = Math.max(
+    100,
+    anchoTablaDisponible - anchoNumeroTabla - anchoEstadoTabla,
+  );
+  const anchoTabla = anchoNumeroTabla + anchoNombreTabla + anchoEstadoTabla;
   const alumnoActual = alumnos[indiceAlumnoPase];
   const claveAlumnoActual = alumnoActual
     ? crearClaveAsistencia(alumnoActual.id, fechaSeleccionadaTexto)
@@ -826,6 +1125,12 @@ export default function PantallaAsistencias() {
     ? asistencias[claveAlumnoActual]
     : undefined;
   const guardandoPase = Boolean(celdasGuardando[claveAlumnoActual]);
+  const claveAsistenciaEditando = asistenciaEditando
+    ? crearClaveAsistencia(asistenciaEditando.id, fechaSeleccionadaTexto)
+    : "";
+  const estadoAsistenciaEditando = claveAsistenciaEditando
+    ? asistencias[claveAsistenciaEditando]
+    : undefined;
 
   return (
     <>
@@ -958,6 +1263,204 @@ export default function PantallaAsistencias() {
                 </Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Ventana para editar o eliminar el registro de un alumno */}
+      <Modal
+        visible={modalEditarAsistenciaVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={cerrarEdicionAsistencia}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 18,
+            backgroundColor: "rgba(0, 0, 0, 0.55)",
+          }}
+        >
+          <View className="overflow-hidden rounded-3xl bg-white dark:bg-slate-900">
+            <View className="border-b border-slate-200 px-5 pb-4 pt-5 dark:border-slate-700">
+              <Text className="text-center text-lg font-bold text-black dark:text-white">
+                Editar asistencia
+              </Text>
+              <Text className="mt-2 text-center text-base font-semibold text-blue-600 dark:text-blue-400">
+                {asistenciaEditando?.nombre ?? "Alumno"}
+              </Text>
+              <Text className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+                {formatearFechaLarga(fechaSeleccionada)}
+              </Text>
+            </View>
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator
+              style={{ maxHeight: 390 }}
+              contentContainerStyle={{ padding: 16, paddingBottom: 18 }}
+            >
+              <Text className="mb-3 text-sm font-bold text-slate-700 dark:text-slate-200">
+                Selecciona el estado de asistencia
+              </Text>
+
+              <Pressable
+                onPress={() => setEstadoEdicion("presente")}
+                disabled={guardandoEdicion}
+                className={`mb-2 min-h-12 items-center justify-center rounded-xl border px-3 py-3 ${
+                  estadoEdicion === "presente"
+                    ? "border-green-500 bg-green-50 dark:border-green-400 dark:bg-green-950"
+                    : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+                }`}
+              >
+                <Text className="font-bold text-green-700 dark:text-green-300">
+                  Asistió
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setEstadoEdicion("falta")}
+                disabled={guardandoEdicion}
+                className={`mb-2 min-h-12 items-center justify-center rounded-xl border px-3 py-3 ${
+                  estadoEdicion === "falta"
+                    ? "border-red-500 bg-red-50 dark:border-red-400 dark:bg-red-950"
+                    : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+                }`}
+              >
+                <Text className="font-bold text-red-700 dark:text-red-300">
+                  No asistió
+                </Text>
+              </Pressable>
+
+              {opcionesOtro.map((opcion) => {
+                const valorOpcion = `otro:${opcion.nombre}` as EstadoAsistencia;
+                const seleccionada = estadoEdicion === valorOpcion;
+
+                return (
+                  <Pressable
+                    key={opcion.id}
+                    onPress={() => setEstadoEdicion(valorOpcion)}
+                    disabled={guardandoEdicion}
+                    className={`mb-2 min-h-12 items-center justify-center rounded-xl border px-3 py-3 ${
+                      seleccionada
+                        ? "border-amber-500 bg-amber-50 dark:border-amber-400 dark:bg-amber-950"
+                        : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+                    }`}
+                  >
+                    <Text className="text-center font-bold text-amber-800 dark:text-amber-200">
+                      {opcion.nombre}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+
+              {opcionesOtro.length === 0 ? (
+                <Text className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Si necesitas otro estado, créalo primero en «Definir Otro».
+                </Text>
+              ) : null}
+            </ScrollView>
+
+            {estadoAsistenciaEditando ? (
+              <Pressable
+                onPress={eliminarAsistenciaEditada}
+                disabled={guardandoEdicion}
+                className={`mx-4 mb-3 min-h-11 items-center justify-center rounded-xl border border-red-300 bg-red-50 px-3 active:opacity-70 dark:border-red-900 dark:bg-red-950 ${guardandoEdicion ? "opacity-50" : ""}`}
+              >
+                <Text className="font-bold text-red-700 dark:text-red-300">
+                  Eliminar registro de asistencia
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <View className="flex-row gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-700">
+              <Pressable
+                onPress={cerrarEdicionAsistencia}
+                disabled={guardandoEdicion}
+                className="min-h-11 flex-1 items-center justify-center rounded-xl bg-slate-100 px-3 dark:bg-slate-800"
+              >
+                <Text className="font-bold text-slate-700 dark:text-slate-200">
+                  Cancelar
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void guardarEdicionAsistencia()}
+                disabled={guardandoEdicion || !estadoEdicion}
+                className={`min-h-11 flex-1 items-center justify-center rounded-xl bg-blue-600 px-3 ${guardandoEdicion || !estadoEdicion ? "opacity-50" : ""}`}
+              >
+                {guardandoEdicion ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text className="font-bold text-white">Guardar cambio</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Formatos para exportar la asistencia del día seleccionado */}
+      <Modal
+        visible={modalExportarAsistenciasVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!exportandoAsistencias) setModalExportarAsistenciasVisible(false);
+        }}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 20,
+            backgroundColor: "rgba(0, 0, 0, 0.55)",
+          }}
+        >
+          <View className="rounded-3xl bg-white p-5 dark:bg-slate-900">
+            <Text className="text-center text-lg font-bold text-black dark:text-white">
+              Exportar asistencia
+            </Text>
+            <Text className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400">
+              Se exportarán todos los alumnos y el estado del día seleccionado.
+            </Text>
+
+            <Pressable
+              onPress={() => void exportarAsistencias("pdf")}
+              disabled={exportandoAsistencias}
+              className={`mt-5 min-h-12 items-center justify-center rounded-xl bg-red-600 px-4 ${exportandoAsistencias ? "opacity-50" : ""}`}
+            >
+              {exportandoAsistencias ? (
+                <ActivityIndicator color="#ffffff" />
+              ) : (
+                <Text className="font-bold text-white">Exportar PDF</Text>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={() => void exportarAsistencias("word")}
+              disabled={exportandoAsistencias}
+              className={`mt-2 min-h-12 items-center justify-center rounded-xl bg-blue-600 px-4 ${exportandoAsistencias ? "opacity-50" : ""}`}
+            >
+              <Text className="font-bold text-white">Exportar Word (.doc)</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void exportarAsistencias("excel")}
+              disabled={exportandoAsistencias}
+              className={`mt-2 min-h-12 items-center justify-center rounded-xl bg-green-600 px-4 ${exportandoAsistencias ? "opacity-50" : ""}`}
+            >
+              <Text className="font-bold text-white">
+                Exportar Excel (.xlsx)
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setModalExportarAsistenciasVisible(false)}
+              disabled={exportandoAsistencias}
+              className="mt-3 min-h-11 items-center justify-center rounded-xl bg-slate-100 px-4 dark:bg-slate-800"
+            >
+              <Text className="font-bold text-slate-700 dark:text-slate-200">
+                Cerrar
+              </Text>
+            </Pressable>
           </View>
         </View>
       </Modal>
@@ -1523,6 +2026,16 @@ export default function PantallaAsistencias() {
             </Pressable>
           </View>
 
+          <Pressable
+            onPress={() => setModalExportarAsistenciasVisible(true)}
+            disabled={cargando || alumnos.length === 0}
+            accessibilityRole="button"
+            accessibilityLabel="Exportar asistencia del día seleccionado"
+            className={`mt-2 min-h-11 items-center justify-center rounded-xl bg-indigo-600 px-4 active:opacity-70 ${cargando || alumnos.length === 0 ? "opacity-50" : ""}`}
+          >
+            <Text className="font-bold text-white">Exportar asistencia</Text>
+          </Pressable>
+
           {/* Búsqueda de alumnos */}
           <TextInput
             value={busquedaAlumno}
@@ -1540,6 +2053,9 @@ export default function PantallaAsistencias() {
           <View className="mt-3 rounded-xl bg-blue-50 px-3 py-3 dark:bg-slate-900">
             <Text className="text-center text-xs text-slate-600 dark:text-slate-300">
               ✓ Asistió · ✕ No asistió · Otro: opción definida · — Sin registro
+            </Text>
+            <Text className="mt-1 text-center text-[10px] text-blue-600 dark:text-blue-400">
+              Toca el estado de un alumno para editarlo o eliminarlo.
             </Text>
             <Text className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
               {formatearFechaLarga(fechaSeleccionada)}
@@ -1591,7 +2107,7 @@ export default function PantallaAsistencias() {
                   {/* Encabezados de la tabla: únicamente el día seleccionado */}
                   <View className="flex-row bg-blue-50 dark:bg-slate-800">
                     <View
-                      style={{ width: ANCHO_NUMERO }}
+                      style={{ width: anchoNumeroTabla }}
                       className="items-center justify-center border-r border-slate-200 px-1 py-3 dark:border-slate-700"
                     >
                       <Text className="text-center text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -1600,7 +2116,7 @@ export default function PantallaAsistencias() {
                     </View>
 
                     <View
-                      style={{ width: ANCHO_NOMBRE }}
+                      style={{ width: anchoNombreTabla }}
                       className="justify-center border-r border-slate-200 px-3 py-3 dark:border-slate-700"
                     >
                       <Text className="text-center text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -1609,7 +2125,7 @@ export default function PantallaAsistencias() {
                     </View>
 
                     <View
-                      style={{ width: ANCHO_ESTADO }}
+                      style={{ width: anchoEstadoTabla }}
                       className="items-center justify-center px-2 py-2"
                     >
                       <Text className="text-center text-xs font-bold text-blue-700 dark:text-blue-300">
@@ -1644,7 +2160,7 @@ export default function PantallaAsistencias() {
                         >
                           <View
                             style={{
-                              width: ANCHO_NUMERO,
+                              width: anchoNumeroTabla,
                               minHeight: 64,
                             }}
                             className="items-center justify-center border-r border-slate-200 px-1 dark:border-slate-700"
@@ -1658,7 +2174,7 @@ export default function PantallaAsistencias() {
 
                           <View
                             style={{
-                              width: ANCHO_NOMBRE,
+                              width: anchoNombreTabla,
                               minHeight: 64,
                             }}
                             className="justify-center border-r border-slate-200 px-3 py-2 dark:border-slate-700"
@@ -1673,48 +2189,55 @@ export default function PantallaAsistencias() {
 
                           <View
                             style={{
-                              width: ANCHO_ESTADO,
+                              width: anchoEstadoTabla,
                               minHeight: 64,
                             }}
                             className="items-center justify-center px-2 py-2"
                           >
-                            {estado === "presente" ? (
-                              <View className="flex-row items-center gap-2 rounded-lg bg-green-50 px-3 py-2 dark:bg-green-950">
-                                <FontAwesomeIcon
-                                  icon={faCheck}
-                                  size={17}
-                                  color="#16a34a"
-                                />
-                                <Text className="text-xs font-bold text-green-700 dark:text-green-300">
-                                  Asistió
+                            <Pressable
+                              onPress={() => abrirEdicionAsistencia(alumno)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Editar asistencia de ${alumno.nombre}. Estado actual: ${obtenerEtiquetaEstado(estado)}`}
+                              className="min-h-11 w-full items-center justify-center rounded-lg active:opacity-70"
+                            >
+                              {estado === "presente" ? (
+                                <View className="flex-row items-center gap-2 rounded-lg bg-green-50 px-2 py-2 dark:bg-green-950">
+                                  <FontAwesomeIcon
+                                    icon={faCheck}
+                                    size={17}
+                                    color="#16a34a"
+                                  />
+                                  <Text className="text-xs font-bold text-green-700 dark:text-green-300">
+                                    Asistió
+                                  </Text>
+                                </View>
+                              ) : estado === "falta" ? (
+                                <View className="flex-row items-center gap-2 rounded-lg bg-red-50 px-2 py-2 dark:bg-red-950">
+                                  <FontAwesomeIcon
+                                    icon={faXmark}
+                                    size={17}
+                                    color="#dc2626"
+                                  />
+                                  <Text className="text-xs font-bold text-red-700 dark:text-red-300">
+                                    No asistió
+                                  </Text>
+                                </View>
+                              ) : estado === "otro" ||
+                                estado?.startsWith("otro:") ? (
+                                <View className="max-w-full rounded-lg bg-amber-50 px-2 py-2 dark:bg-amber-950">
+                                  <Text
+                                    numberOfLines={2}
+                                    className="text-center text-xs font-bold text-amber-800 dark:text-amber-200"
+                                  >
+                                    {obtenerEtiquetaEstado(estado)}
+                                  </Text>
+                                </View>
+                              ) : (
+                                <Text className="text-lg font-medium text-slate-300 dark:text-slate-600">
+                                  —
                                 </Text>
-                              </View>
-                            ) : estado === "falta" ? (
-                              <View className="flex-row items-center gap-2 rounded-lg bg-red-50 px-3 py-2 dark:bg-red-950">
-                                <FontAwesomeIcon
-                                  icon={faXmark}
-                                  size={17}
-                                  color="#dc2626"
-                                />
-                                <Text className="text-xs font-bold text-red-700 dark:text-red-300">
-                                  No asistió
-                                </Text>
-                              </View>
-                            ) : estado === "otro" ||
-                              estado?.startsWith("otro:") ? (
-                              <View className="max-w-full rounded-lg bg-amber-50 px-2 py-2 dark:bg-amber-950">
-                                <Text
-                                  numberOfLines={2}
-                                  className="text-center text-xs font-bold text-amber-800 dark:text-amber-200"
-                                >
-                                  {obtenerEtiquetaEstado(estado)}
-                                </Text>
-                              </View>
-                            ) : (
-                              <Text className="text-lg font-medium text-slate-300 dark:text-slate-600">
-                                —
-                              </Text>
-                            )}
+                              )}
+                            </Pressable>
                           </View>
                         </View>
                       );

@@ -29,6 +29,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Path, Rect } from "react-native-svg";
+import * as XLSX from "xlsx";
 
 type ParametrosCalificaciones = {
   id?: string | string[];
@@ -96,6 +97,7 @@ type ValorTrabajoTotalConfigurando = {
 
 type PasoGeneracionQR = "tipo" | "seleccion" | "exportar";
 type FormatoExportacionQR = "pdf" | "word" | "imagen";
+type FormatoExportacionCalificaciones = "pdf" | "word" | "excel";
 
 const ANCHO_NUMERO = 55;
 const ANCHO_NOMBRE = 200;
@@ -555,6 +557,15 @@ const normalizarNombreArchivoQR = (valor: string) => {
   );
 };
 
+const escaparTextoExportacion = (valor: string) => {
+  return valor
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+};
+
 export default function PantallaCalificaciones() {
   const router = useRouter();
   const parametros = useLocalSearchParams<ParametrosCalificaciones>();
@@ -638,6 +649,13 @@ export default function PantallaCalificaciones() {
   const [idsSeleccionadosQR, setIdsSeleccionadosQR] = useState<string[]>([]);
   const [busquedaSeleccionQR, setBusquedaSeleccionQR] = useState("");
   const [exportandoCodigosQR, setExportandoCodigosQR] = useState(false);
+
+  const [
+    mostrarModalExportarCalificaciones,
+    setMostrarModalExportarCalificaciones,
+  ] = useState(false);
+  const [exportandoCalificaciones, setExportandoCalificaciones] =
+    useState(false);
 
   useEffect(() => {
     let componenteActivo = true;
@@ -2034,6 +2052,199 @@ export default function PantallaCalificaciones() {
     }
   };
 
+  const exportarCalificaciones = async (
+    formato: FormatoExportacionCalificaciones,
+  ) => {
+    if (exportandoCalificaciones) {
+      return;
+    }
+
+    if (alumnos.length === 0) {
+      Alert.alert("Sin alumnos", "No hay alumnos registrados para exportar.");
+      return;
+    }
+
+    setExportandoCalificaciones(true);
+
+    try {
+      const disponible = await Sharing.isAvailableAsync();
+      if (!disponible) {
+        throw new Error(
+          "La función para compartir archivos no está disponible.",
+        );
+      }
+
+      const fechaExportacion = new Date().toLocaleDateString("es-MX", {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+      });
+
+      const filas = alumnos.map((alumno, indice) => {
+        const numero = numeroPorAlumno.get(alumno.id) ?? indice + 1;
+        const calificacionesAlumno = trabajos.map((trabajo) => {
+          const clave = crearClaveCalificacion(alumno.id, trabajo.id);
+          const valorGuardado = calificaciones[clave] ?? "";
+          return valorGuardado
+            ? obtenerTextoCalificacion(trabajo, valorGuardado)
+            : "—";
+        });
+        const total = totalesPorAlumno.get(alumno.id);
+
+        return {
+          numero,
+          nombre: alumno.nombre,
+          calificaciones: calificacionesAlumno,
+          total: total === undefined ? "" : formatearValor(total),
+        };
+      });
+
+      const encabezadosHtml = trabajos
+        .map(
+          (trabajo) =>
+            `<th>${escaparTextoExportacion(trabajo.nombre)}<br/><small>${escaparTextoExportacion(obtenerDescripcionTipoEvaluacion(trabajo))}</small></th>`,
+        )
+        .join("");
+
+      const filasHtml = filas
+        .map((fila) => {
+          const celdasCalificaciones = fila.calificaciones
+            .map(
+              (valor) =>
+                `<td>${escaparTextoExportacion(valor).replace(/\n/g, "<br/>")}</td>`,
+            )
+            .join("");
+
+          return (
+            `<tr><td>${fila.numero}</td><td>${escaparTextoExportacion(fila.nombre)}</td>` +
+            celdasCalificaciones +
+            `<td class="total">${escaparTextoExportacion(fila.total)}</td></tr>`
+          );
+        })
+        .join("");
+
+      const html =
+        '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/><title>Calificaciones</title>' +
+        "<style>" +
+        "@page{size:A4 landscape;margin:10mm;}body{font-family:Arial,Helvetica,sans-serif;color:#0f172a;margin:0;}h1{font-size:22px;text-align:center;color:#1d4ed8;margin:0 0 5px;}h2{font-size:17px;text-align:center;margin:0 0 7px;}p{font-size:10px;text-align:center;color:#475569;margin:3px 0 12px;}table{width:100%;border-collapse:collapse;table-layout:auto;}th,td{border:1px solid #cbd5e1;padding:5px 4px;text-align:center;font-size:9px;overflow-wrap:anywhere;}th{background:#dbeafe;color:#1e3a8a;font-weight:700;}th small{display:block;margin-top:3px;font-size:7px;font-weight:400;color:#475569;}td:nth-child(2){text-align:left;min-width:100px;}td.total{font-weight:700;background:#eff6ff;color:#1d4ed8;}tr{page-break-inside:avoid;break-inside:avoid;}" +
+        "</style></head><body><h1>Dory Teacher</h1><h2>" +
+        escaparTextoExportacion(nombreClase) +
+        " · Calificaciones</h2><p>Exportado el " +
+        escaparTextoExportacion(fechaExportacion) +
+        " · " +
+        alumnos.length +
+        " alumnos · " +
+        trabajos.length +
+        " trabajos/proyectos</p><table><thead><tr><th>N.º</th><th>Alumno</th>" +
+        encabezadosHtml +
+        "<th>Total</th></tr></thead><tbody>" +
+        filasHtml +
+        "</tbody></table></body></html>";
+
+      const fechaArchivo = new Date().toISOString().slice(0, 10);
+      const nombreBase =
+        "calificaciones_" +
+        normalizarNombreArchivoQR(nombreClase) +
+        "_" +
+        fechaArchivo;
+
+      if (formato === "pdf") {
+        const archivoPDF = await Print.printToFileAsync({
+          html,
+          width: 842,
+          height: 595,
+        });
+
+        await Sharing.shareAsync(archivoPDF.uri, {
+          mimeType: "application/pdf",
+          dialogTitle: "Compartir calificaciones en PDF",
+        });
+        setMostrarModalExportarCalificaciones(false);
+        return;
+      }
+
+      const directorio =
+        FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+      if (!directorio) {
+        throw new Error("No se encontró una carpeta para guardar el archivo.");
+      }
+
+      if (formato === "word") {
+        const rutaArchivo = directorio + nombreBase + ".doc";
+        await FileSystem.writeAsStringAsync(rutaArchivo, html, {
+          encoding: "utf8",
+        });
+
+        await Sharing.shareAsync(rutaArchivo, {
+          mimeType: "application/msword",
+          dialogTitle: "Compartir calificaciones en Word",
+        });
+        setMostrarModalExportarCalificaciones(false);
+        return;
+      }
+
+      const filasExcel: (string | number)[][] = [
+        ["Dory Teacher"],
+        ["Clase", nombreClase],
+        ["Fecha de exportación", fechaExportacion],
+        [
+          "Escala total",
+          `${formatearValor(calificacionMinimaTotal)}-${formatearValor(calificacionMaximaTotal)}`,
+        ],
+        [],
+        [
+          "N.º",
+          "Alumno",
+          ...trabajos.map((trabajo) => trabajo.nombre),
+          "Total",
+        ],
+      ];
+
+      filas.forEach((fila) => {
+        filasExcel.push([
+          fila.numero,
+          fila.nombre,
+          ...fila.calificaciones,
+          fila.total,
+        ]);
+      });
+
+      const hoja = XLSX.utils.aoa_to_sheet(filasExcel);
+      hoja["!cols"] = [
+        { wch: 8 },
+        { wch: 30 },
+        ...trabajos.map(() => ({ wch: 18 })),
+        { wch: 14 },
+      ];
+      const libro = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(libro, hoja, "Calificaciones");
+      const contenidoBase64 = XLSX.write(libro, {
+        bookType: "xlsx",
+        type: "base64",
+      });
+      const rutaArchivo = directorio + nombreBase + ".xlsx";
+
+      await FileSystem.writeAsStringAsync(rutaArchivo, contenidoBase64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      await Sharing.shareAsync(rutaArchivo, {
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        dialogTitle: "Compartir calificaciones en Excel",
+      });
+      setMostrarModalExportarCalificaciones(false);
+    } catch (error) {
+      console.error("Error al exportar calificaciones:", error);
+      Alert.alert(
+        "Error al exportar",
+        "No fue posible generar o compartir las calificaciones. Inténtalo nuevamente.",
+      );
+    } finally {
+      setExportandoCalificaciones(false);
+    }
+  };
+
   const anchoTabla =
     ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_TRABAJO * trabajos.length + ANCHO_TOTAL;
 
@@ -2140,6 +2351,18 @@ export default function PantallaCalificaciones() {
             >
               <Text className="font-bold text-white">
                 Imprimir códigos QR de alumnos
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setMostrarModalExportarCalificaciones(true)}
+              disabled={cargando || alumnos.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Exportar calificaciones de todos los alumnos"
+              className={`mt-2 min-h-11 flex-row items-center justify-center rounded-xl bg-indigo-600 px-4 active:opacity-70 ${cargando || alumnos.length === 0 ? "opacity-50" : ""}`}
+            >
+              <Text className="font-bold text-white">
+                Exportar calificaciones
               </Text>
             </Pressable>
 
@@ -3666,6 +3889,75 @@ export default function PantallaCalificaciones() {
                   fontWeight: "700",
                 }}
               >
+                Cerrar
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={mostrarModalExportarCalificaciones}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => {
+          if (!exportandoCalificaciones) {
+            setMostrarModalExportarCalificaciones(false);
+          }
+        }}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 20,
+            backgroundColor: "rgba(0, 0, 0, 0.55)",
+          }}
+        >
+          <View className="rounded-3xl bg-white p-5 dark:bg-slate-900">
+            <Text className="text-center text-lg font-bold text-black dark:text-white">
+              Exportar calificaciones
+            </Text>
+            <Text className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400">
+              Se incluirán todos los alumnos, los trabajos/proyectos y la
+              calificación total de la clase. El buscador no limita la
+              exportación.
+            </Text>
+
+            <Pressable
+              onPress={() => void exportarCalificaciones("pdf")}
+              disabled={exportandoCalificaciones}
+              className={`mt-5 min-h-12 items-center justify-center rounded-xl bg-red-600 px-4 ${exportandoCalificaciones ? "opacity-50" : ""}`}
+            >
+              {exportandoCalificaciones ? (
+                <ActivityIndicator color="#ffffff" />
+              ) : (
+                <Text className="font-bold text-white">Exportar PDF</Text>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={() => void exportarCalificaciones("word")}
+              disabled={exportandoCalificaciones}
+              className={`mt-2 min-h-12 items-center justify-center rounded-xl bg-blue-600 px-4 ${exportandoCalificaciones ? "opacity-50" : ""}`}
+            >
+              <Text className="font-bold text-white">Exportar Word (.doc)</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void exportarCalificaciones("excel")}
+              disabled={exportandoCalificaciones}
+              className={`mt-2 min-h-12 items-center justify-center rounded-xl bg-green-600 px-4 ${exportandoCalificaciones ? "opacity-50" : ""}`}
+            >
+              <Text className="font-bold text-white">
+                Exportar Excel (.xlsx)
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setMostrarModalExportarCalificaciones(false)}
+              disabled={exportandoCalificaciones}
+              className="mt-3 min-h-11 items-center justify-center rounded-xl bg-slate-100 px-4 dark:bg-slate-800"
+            >
+              <Text className="font-bold text-slate-700 dark:text-slate-200">
                 Cerrar
               </Text>
             </Pressable>
