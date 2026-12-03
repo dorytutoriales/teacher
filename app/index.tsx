@@ -1,15 +1,12 @@
+import { ejecutarConTiempoMaximo } from "@/lib/database";
+import { asegurarTablaEscuelas, type Escuela } from "@/lib/escuelas";
 import {
-  asegurarEsquemaBaseDatos,
-  ejecutarConTiempoMaximo,
-  obtenerBaseDatos,
-} from "@/lib/database";
-import {
-  faBookOpen,
   faDatabase,
   faFloppyDisk,
   faMoon,
   faPen,
   faPlus,
+  faSchool,
   faSun,
   faTrash,
   faXmark,
@@ -35,14 +32,6 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-type Clase = {
-  id: string;
-  clase: string;
-  escuela: string;
-  grupo: string;
-  descripcion: string;
-};
-
 export default function Index() {
   const router = useRouter();
 
@@ -51,59 +40,47 @@ export default function Index() {
   const modoOscuro = colorScheme === "dark";
 
   const [busqueda, setBusqueda] = useState("");
-  const [clases, setClases] = useState<Clase[]>([]);
+  const [escuelas, setEscuelas] = useState<Escuela[]>([]);
   const [cargando, setCargando] = useState(true);
 
   const [modalVisible, setModalVisible] = useState(false);
   const [guardando, setGuardando] = useState(false);
-  const [claseEditandoId, setClaseEditandoId] = useState<string | null>(null);
 
-  const [nombreClase, setNombreClase] = useState("");
-  const [escuela, setEscuela] = useState("");
-  const [grupo, setGrupo] = useState("");
-  const [descripcion, setDescripcion] = useState("");
+  const [escuelaEditandoId, setEscuelaEditandoId] = useState<string | null>(
+    null,
+  );
 
-  /*
-   * Inicializa una sola vez el esquema SQLite y
-   * carga las clases almacenadas.
-   */
+  const [nombreEscuela, setNombreEscuela] = useState("");
+
+  // Cargar escuelas desde SQLite.
   useEffect(() => {
     let componenteActivo = true;
 
-    const inicializarBaseDatos = async () => {
+    const cargarEscuelas = async () => {
       setCargando(true);
 
       try {
-        const db = await ejecutarConTiempoMaximo(
-          asegurarEsquemaBaseDatos(),
-          12000,
-        );
+        const db = await asegurarTablaEscuelas();
 
-        const clasesGuardadas = await ejecutarConTiempoMaximo(
-          db.getAllAsync<Clase>(`
+        const escuelasGuardadas = await ejecutarConTiempoMaximo(
+          db.getAllAsync<Escuela>(`
             SELECT
               id,
-              clase,
-              escuela,
-              grupo,
-              descripcion
-            FROM clase
-            ORDER BY rowid DESC;
+              nombre
+            FROM escuelas
+            ORDER BY nombre COLLATE NOCASE ASC;
           `),
           10000,
         );
 
         if (componenteActivo) {
-          setClases(clasesGuardadas);
+          setEscuelas(escuelasGuardadas);
         }
       } catch (error) {
-        console.error("Error al inicializar SQLite:", error);
+        console.error("Error al cargar escuelas:", error);
 
         if (componenteActivo) {
-          Alert.alert(
-            "Error",
-            "No fue posible abrir la base de datos de clases.",
-          );
+          Alert.alert("Error", "No fue posible cargar las escuelas.");
         }
       } finally {
         if (componenteActivo) {
@@ -112,69 +89,44 @@ export default function Index() {
       }
     };
 
-    inicializarBaseDatos();
+    cargarEscuelas();
 
     return () => {
       componenteActivo = false;
     };
   }, []);
 
-  const clasesFiltradas = useMemo(() => {
+  // Buscar escuelas.
+  const escuelasFiltradas = useMemo(() => {
     const texto = busqueda.trim().toLowerCase();
 
     if (!texto) {
-      return clases;
+      return escuelas;
     }
 
-    return clases.filter((item) => {
-      return (
-        item.clase.toLowerCase().includes(texto) ||
-        item.escuela.toLowerCase().includes(texto) ||
-        item.grupo.toLowerCase().includes(texto) ||
-        item.descripcion.toLowerCase().includes(texto)
-      );
-    });
-  }, [busqueda, clases]);
+    return escuelas.filter((item) => item.nombre.toLowerCase().includes(texto));
+  }, [busqueda, escuelas]);
 
+  // Limpiar formulario.
   const limpiarFormulario = () => {
-    setNombreClase("");
-    setEscuela("");
-    setGrupo("");
-    setDescripcion("");
-    setClaseEditandoId(null);
+    setNombreEscuela("");
+    setEscuelaEditandoId(null);
   };
 
+  // Abrir ventana para agregar escuela.
   const abrirModal = () => {
     limpiarFormulario();
     setModalVisible(true);
   };
 
-  const abrirModalEditar = (item: Clase) => {
-    setClaseEditandoId(item.id);
-    setNombreClase(item.clase);
-    setEscuela(item.escuela);
-    setGrupo(item.grupo);
-    setDescripcion(item.descripcion);
+  // Abrir ventana para editar escuela.
+  const abrirModalEditar = (item: Escuela) => {
+    setEscuelaEditandoId(item.id);
+    setNombreEscuela(item.nombre);
     setModalVisible(true);
   };
 
-  const abrirClase = (item: Clase) => {
-    router.push({
-      pathname: "/clase/[id]",
-      params: {
-        id: item.id,
-        nombreClase: item.clase,
-        escuela: item.escuela,
-        grupo: item.grupo,
-        descripcion: item.descripcion,
-      },
-    });
-  };
-
-  const abrirBaseDatos = () => {
-    router.push("/base-datos");
-  };
-
+  // Cerrar ventana.
   const cerrarModal = () => {
     if (guardando) {
       return;
@@ -184,119 +136,121 @@ export default function Index() {
     limpiarFormulario();
   };
 
-  const guardarClase = async () => {
-    const claseLimpia = nombreClase.trim();
-    const escuelaLimpia = escuela.trim();
-    const grupoLimpio = grupo.trim();
-    const descripcionLimpia = descripcion.trim();
+  // Guardar o actualizar escuela.
+  const guardarEscuela = async () => {
+    const nombreLimpio = nombreEscuela.trim();
 
-    if (!claseLimpia) {
-      Alert.alert("Campo requerido", "Escribe el nombre de la clase.");
-      return;
-    }
-
-    if (!escuelaLimpia) {
+    if (!nombreLimpio) {
       Alert.alert("Campo requerido", "Escribe el nombre de la escuela.");
-      return;
-    }
-
-    if (!grupoLimpio) {
-      Alert.alert("Campo requerido", "Escribe el grupo.");
       return;
     }
 
     setGuardando(true);
 
     try {
-      const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+      const db = await asegurarTablaEscuelas();
 
-      if (claseEditandoId) {
-        const claseActualizada: Clase = {
-          id: claseEditandoId,
-          clase: claseLimpia,
-          escuela: escuelaLimpia,
-          grupo: grupoLimpio,
-          descripcion: descripcionLimpia,
-        };
+      const duplicada = await db.getFirstAsync<{ id: string }>(
+        `
+          SELECT id
+          FROM escuelas
+          WHERE nombre = ? COLLATE NOCASE
+            AND id <> ?
+          LIMIT 1;
+        `,
+        [nombreLimpio, escuelaEditandoId ?? ""],
+      );
 
-        await db.runAsync(
-          `
-            UPDATE clase
-            SET
-              clase = ?,
-              escuela = ?,
-              grupo = ?,
-              descripcion = ?
-            WHERE id = ?;
-          `,
-          [
-            claseActualizada.clase,
-            claseActualizada.escuela,
-            claseActualizada.grupo,
-            claseActualizada.descripcion,
-            claseActualizada.id,
-          ],
+      if (duplicada) {
+        Alert.alert(
+          "Escuela existente",
+          "Ya tienes registrada una escuela con ese nombre.",
         );
+        return;
+      }
 
-        setClases((clasesAnteriores) =>
-          clasesAnteriores.map((item) =>
-            item.id === claseActualizada.id ? claseActualizada : item,
+      if (escuelaEditandoId) {
+        const id = escuelaEditandoId;
+
+        const escuelaAnterior = escuelas.find((item) => item.id === id);
+
+        if (!escuelaAnterior) {
+          throw new Error("No se encontró la escuela.");
+        }
+
+        // Actualizar también las clases asociadas.
+        await db.withTransactionAsync(async () => {
+          await db.runAsync(
+            `
+              UPDATE escuelas
+              SET nombre = ?
+              WHERE id = ?;
+            `,
+            [nombreLimpio, id],
+          );
+
+          await db.runAsync(
+            `
+              UPDATE clase
+              SET escuela = ?
+              WHERE TRIM(escuela) = ? COLLATE NOCASE;
+            `,
+            [nombreLimpio, escuelaAnterior.nombre],
+          );
+        });
+
+        setEscuelas((anteriores) =>
+          anteriores.map((item) =>
+            item.id === id ? { ...item, nombre: nombreLimpio } : item,
           ),
         );
       } else {
-        const id = Crypto.randomUUID();
-
-        const nuevaClase: Clase = {
-          id,
-          clase: claseLimpia,
-          escuela: escuelaLimpia,
-          grupo: grupoLimpio,
-          descripcion: descripcionLimpia,
+        const nuevaEscuela: Escuela = {
+          id: Crypto.randomUUID(),
+          nombre: nombreLimpio,
         };
 
         await db.runAsync(
           `
-            INSERT INTO clase (
-              id,
-              clase,
-              escuela,
-              grupo,
-              descripcion
-            )
-            VALUES (?, ?, ?, ?, ?);
+            INSERT INTO escuelas (id, nombre)
+            VALUES (?, ?);
           `,
-          [
-            nuevaClase.id,
-            nuevaClase.clase,
-            nuevaClase.escuela,
-            nuevaClase.grupo,
-            nuevaClase.descripcion,
-          ],
+          [nuevaEscuela.id, nuevaEscuela.nombre],
         );
 
-        setClases((clasesAnteriores) => [nuevaClase, ...clasesAnteriores]);
+        setEscuelas((anteriores) =>
+          [...anteriores, nuevaEscuela].sort((a, b) =>
+            a.nombre.localeCompare(b.nombre),
+          ),
+        );
       }
 
       setModalVisible(false);
       limpiarFormulario();
     } catch (error) {
-      console.error("Error al guardar la clase:", error);
+      console.error("Error al guardar escuela:", error);
 
-      Alert.alert(
-        "Error",
-        claseEditandoId
-          ? "No fue posible actualizar la clase. Inténtalo nuevamente."
-          : "No fue posible guardar la clase. Inténtalo nuevamente.",
-      );
+      Alert.alert("Error", "No fue posible guardar la escuela.");
     } finally {
       setGuardando(false);
     }
   };
 
-  const eliminarClase = (item: Clase) => {
+  // Seleccionar escuela y abrir sus clases.
+  const seleccionarEscuela = (item: Escuela) => {
+    router.push({
+      pathname: "/clases",
+      params: {
+        nombreEscuela: item.nombre,
+      },
+    });
+  };
+
+  // Eliminar escuela.
+  const eliminarEscuela = (item: Escuela) => {
     Alert.alert(
-      "Eliminar clase",
-      `¿Deseas eliminar la clase "${item.clase}"?`,
+      "Eliminar escuela",
+      `¿Deseas eliminar la escuela "${item.nombre}"?`,
       [
         {
           text: "Cancelar",
@@ -307,31 +261,53 @@ export default function Index() {
           style: "destructive",
           onPress: async () => {
             try {
-              const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+              const db = await asegurarTablaEscuelas();
+
+              const resultado = await db.getFirstAsync<{
+                total: number;
+              }>(
+                `
+                  SELECT COUNT(*) AS total
+                  FROM clase
+                  WHERE TRIM(escuela) = ? COLLATE NOCASE;
+                `,
+                [item.nombre],
+              );
+
+              const totalClases = Number(resultado?.total ?? 0);
+
+              if (totalClases > 0) {
+                Alert.alert(
+                  "No se puede eliminar",
+                  `Esta escuela tiene ${totalClases} clase(s) asociada(s). Primero elimina esas clases para poder eliminar la escuela. Tus registros no serán borrados automáticamente.`,
+                );
+                return;
+              }
 
               await db.runAsync(
                 `
-                  DELETE FROM clase
+                  DELETE FROM escuelas
                   WHERE id = ?;
                 `,
                 [item.id],
               );
 
-              setClases((clasesAnteriores) =>
-                clasesAnteriores.filter((clase) => clase.id !== item.id),
+              setEscuelas((anteriores) =>
+                anteriores.filter((escuela) => escuela.id !== item.id),
               );
             } catch (error) {
-              console.error("Error al eliminar la clase:", error);
+              console.error("Error al eliminar escuela:", error);
 
-              Alert.alert(
-                "Error",
-                "No fue posible eliminar la clase. Inténtalo nuevamente.",
-              );
+              Alert.alert("Error", "No fue posible eliminar la escuela.");
             }
           },
         },
       ],
     );
+  };
+
+  const abrirBaseDatos = () => {
+    router.push("/base-datos");
   };
 
   return (
@@ -349,7 +325,7 @@ export default function Index() {
       />
 
       <View className="flex-1 px-5 pt-2">
-        {/* Botón de base de datos y modo claro/oscuro */}
+        {/* Botones superiores */}
         <View className="flex-row items-center justify-end">
           <Pressable
             onPress={abrirBaseDatos}
@@ -385,16 +361,16 @@ export default function Index() {
           </Text>
 
           <Text className="mt-2 text-center text-lg font-medium text-black dark:text-slate-300">
-            Clases
+            Escuelas
           </Text>
         </View>
 
-        {/* Buscador y botón para agregar */}
+        {/* Buscador y botón agregar */}
         <View className="mt-8 flex-row items-center">
           <TextInput
             value={busqueda}
             onChangeText={setBusqueda}
-            placeholder="Buscar clase, escuela o grupo..."
+            placeholder="Buscar escuelas..."
             placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
             autoCapitalize="none"
             returnKeyType="search"
@@ -404,19 +380,19 @@ export default function Index() {
           <Pressable
             onPress={abrirModal}
             accessibilityRole="button"
-            accessibilityLabel="Agregar clase"
+            accessibilityLabel="Agregar escuela"
             className="ml-3 h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 active:bg-blue-700"
           >
             <FontAwesomeIcon icon={faPlus} size={20} color="#ffffff" />
           </Pressable>
         </View>
 
-        {/* Título de la lista */}
+        {/* Título de lista */}
         <Text className="mb-4 mt-8 text-lg font-bold text-slate-900 dark:text-white">
-          Mis clases
+          Mis escuelas
         </Text>
 
-        {/* Cargando información */}
+        {/* Lista de escuelas */}
         {cargando ? (
           <View className="flex-1 items-center justify-center">
             <ActivityIndicator
@@ -425,12 +401,12 @@ export default function Index() {
             />
 
             <Text className="mt-4 text-slate-500 dark:text-slate-400">
-              Cargando clases...
+              Cargando escuelas...
             </Text>
           </View>
         ) : (
           <FlatList
-            data={clasesFiltradas}
+            data={escuelasFiltradas}
             keyExtractor={(item) => item.id}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
@@ -443,7 +419,7 @@ export default function Index() {
               <View className="flex-1 items-center justify-center px-6 pb-20">
                 <View className="mb-5 h-20 w-20 items-center justify-center rounded-full bg-blue-100 dark:bg-slate-800">
                   <FontAwesomeIcon
-                    icon={faBookOpen}
+                    icon={faSchool}
                     size={34}
                     color={modoOscuro ? "#60a5fa" : "#2563eb"}
                   />
@@ -451,60 +427,52 @@ export default function Index() {
 
                 <Text className="text-center text-lg font-bold text-slate-700 dark:text-slate-200">
                   {busqueda.trim()
-                    ? "No se encontraron clases"
-                    : "Aquí aparecen tus clases"}
+                    ? "No se encontraron escuelas"
+                    : "Aquí aparecen tus escuelas"}
                 </Text>
 
                 <Text className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400">
                   {busqueda.trim()
                     ? "Prueba utilizando otra búsqueda"
-                    : "Presiona el botón azul para agregar una clase"}
+                    : "Presiona el botón azul para agregar una escuela"}
                 </Text>
               </View>
             }
             renderItem={({ item }) => (
               <View className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
-                <View className="flex-row items-start">
+                <View className="flex-row items-center">
+                  {/* Seleccionar escuela */}
                   <Pressable
-                    onPress={() => abrirClase(item)}
+                    onPress={() => seleccionarEscuela(item)}
                     accessibilityRole="button"
-                    accessibilityLabel={`Abrir clase ${item.clase}`}
-                    className="flex-1 flex-row items-start active:opacity-70"
+                    accessibilityLabel={`Seleccionar escuela ${item.nombre}`}
+                    className="flex-1 flex-row items-center active:opacity-70"
                   >
                     <View className="mr-4 h-12 w-12 items-center justify-center rounded-xl bg-blue-100 dark:bg-blue-950">
                       <FontAwesomeIcon
-                        icon={faBookOpen}
-                        size={21}
+                        icon={faSchool}
+                        size={22}
                         color={modoOscuro ? "#60a5fa" : "#2563eb"}
                       />
                     </View>
 
                     <View className="flex-1">
                       <Text className="text-base font-bold text-blue-600 dark:text-blue-400">
-                        {item.clase}
+                        {item.nombre}
                       </Text>
 
-                      <Text className="mt-1 text-sm text-black dark:text-white">
-                        {item.escuela}
+                      <Text className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                        Presiona para ver sus clases
                       </Text>
-
-                      <Text className="mt-1 text-sm font-medium text-black dark:text-white">
-                        Grupo: {item.grupo}
-                      </Text>
-
-                      {item.descripcion.length > 0 && (
-                        <Text className="mt-2 text-sm leading-5 text-black dark:text-white">
-                          {item.descripcion}
-                        </Text>
-                      )}
                     </View>
                   </Pressable>
 
+                  {/* Editar y eliminar */}
                   <View className="ml-3 flex-row items-center">
                     <Pressable
                       onPress={() => abrirModalEditar(item)}
                       accessibilityRole="button"
-                      accessibilityLabel={`Editar clase ${item.clase}`}
+                      accessibilityLabel={`Editar escuela ${item.nombre}`}
                       className="h-10 w-10 items-center justify-center rounded-xl bg-blue-100 active:opacity-70 dark:bg-blue-950"
                     >
                       <FontAwesomeIcon
@@ -515,9 +483,9 @@ export default function Index() {
                     </Pressable>
 
                     <Pressable
-                      onPress={() => eliminarClase(item)}
+                      onPress={() => eliminarEscuela(item)}
                       accessibilityRole="button"
-                      accessibilityLabel={`Eliminar clase ${item.clase}`}
+                      accessibilityLabel={`Eliminar escuela ${item.nombre}`}
                       className="ml-2 h-10 w-10 items-center justify-center rounded-xl bg-red-100 active:opacity-70 dark:bg-red-950"
                     >
                       <FontAwesomeIcon
@@ -534,7 +502,7 @@ export default function Index() {
         )}
       </View>
 
-      {/* Ventana emergente para agregar o editar una clase */}
+      {/* Modal para agregar o editar escuelas */}
       <Modal
         visible={modalVisible}
         transparent
@@ -555,10 +523,10 @@ export default function Index() {
             }}
           >
             <View className="rounded-3xl bg-white p-5 dark:bg-slate-900">
-              {/* Encabezado del modal */}
+              {/* Encabezado */}
               <View className="mb-6 flex-row items-center justify-between">
                 <Text className="text-xl font-bold text-slate-900 dark:text-white">
-                  {claseEditandoId ? "Editar Clase" : "Agregar una Clase"}
+                  {escuelaEditandoId ? "Editar escuela" : "Agregar una escuela"}
                 </Text>
 
                 <Pressable
@@ -576,74 +544,28 @@ export default function Index() {
                 </Pressable>
               </View>
 
-              {/* Campo Clase */}
+              {/* Nombre de la escuela */}
               <Text className="mb-2 font-semibold text-slate-700 dark:text-slate-200">
-                Clase
+                Nombre de la escuela
               </Text>
 
               <TextInput
-                value={nombreClase}
-                onChangeText={setNombreClase}
-                placeholder="Ejemplo: Matemáticas"
-                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
-                editable={!guardando}
-                className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-
-              {/* Campo Escuela */}
-              <Text className="mb-2 mt-5 font-semibold text-slate-700 dark:text-slate-200">
-                Escuela
-              </Text>
-
-              <TextInput
-                value={escuela}
-                onChangeText={setEscuela}
+                value={nombreEscuela}
+                onChangeText={setNombreEscuela}
                 placeholder="Ejemplo: Escuela Benito Juárez"
                 placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
                 editable={!guardando}
+                autoCapitalize="words"
                 className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
 
-              {/* Campo Grupo */}
-              <Text className="mb-2 mt-5 font-semibold text-slate-700 dark:text-slate-200">
-                Grupo
-              </Text>
-
-              <TextInput
-                value={grupo}
-                onChangeText={setGrupo}
-                placeholder="Ejemplo: 2° A"
-                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
-                editable={!guardando}
-                className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-
-              {/* Campo Descripción */}
-              <Text className="mb-2 mt-5 font-semibold text-slate-700 dark:text-slate-200">
-                Descripción
-              </Text>
-
-              <TextInput
-                value={descripcion}
-                onChangeText={setDescripcion}
-                placeholder="Escribe una descripción de la clase..."
-                placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
-                editable={!guardando}
-                multiline
-                numberOfLines={4}
-                textAlignVertical="top"
-                className="min-h-28 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-
-              {/* Botón guardar */}
+              {/* Guardar */}
               <Pressable
-                onPress={guardarClase}
+                onPress={guardarEscuela}
                 disabled={guardando}
                 accessibilityRole="button"
-                accessibilityLabel={
-                  claseEditandoId ? "Guardar cambios" : "Guardar clase"
-                }
-                className={`mt-7 h-13 flex-row items-center justify-center rounded-2xl bg-blue-600 px-4 py-4 active:bg-blue-700 ${
+                accessibilityLabel="Guardar escuela"
+                className={`mt-7 flex-row items-center justify-center rounded-2xl bg-blue-600 px-4 py-4 active:bg-blue-700 ${
                   guardando ? "opacity-60" : ""
                 }`}
               >
@@ -658,7 +580,9 @@ export default function Index() {
                     />
 
                     <Text className="ml-3 text-base font-bold text-white">
-                      {claseEditandoId ? "Guardar cambios" : "Guardar clase"}
+                      {escuelaEditandoId
+                        ? "Guardar cambios"
+                        : "Guardar escuela"}
                     </Text>
                   </>
                 )}
