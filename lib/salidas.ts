@@ -7,13 +7,14 @@ import * as Crypto from "expo-crypto";
 
 export type PermisoSalida = {
   id: string;
-  clase_id: string;
+  clase_id?: string;
   nombre: string;
   descripcion: string;
   created_at: string;
   updated_at: string;
   activo: number;
   es_urgencia: number;
+  origen_clase?: string;
 };
 
 export type AlumnoSalida = {
@@ -106,6 +107,25 @@ const ejecutarMutacionSerializada = async <T>(
   } finally {
     liberarTurno();
   }
+};
+
+const asegurarColumnaSQLite = async (
+  db: Awaited<ReturnType<typeof obtenerBaseDatos>>,
+  tabla: string,
+  columna: string,
+  definicion: string,
+) => {
+  const columnas = await db.getAllAsync<{ name: string }>(
+    `PRAGMA table_info(${tabla});`,
+  );
+
+  if (columnas.some((item) => item.name === columna)) {
+    return;
+  }
+
+  await db.execAsync(
+    `ALTER TABLE ${tabla} ADD COLUMN ${columna} ${definicion};`,
+  );
 };
 
 /*
