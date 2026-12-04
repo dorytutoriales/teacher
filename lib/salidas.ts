@@ -154,6 +154,20 @@ export const asegurarEsquemaSalidas = async () => {
             ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS permisos_salida_globales (
+          id TEXT PRIMARY KEY NOT NULL,
+          nombre TEXT NOT NULL,
+          descripcion TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          activo INTEGER NOT NULL DEFAULT 1,
+          es_urgencia INTEGER NOT NULL DEFAULT 0,
+          origen_clase TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS indice_permisos_globales_activos
+        ON permisos_salida_globales(activo, es_urgencia);
+
         CREATE INDEX IF NOT EXISTS indice_permisos_salida_clase
         ON permisos_salida(clase_id);
 
@@ -163,6 +177,7 @@ export const asegurarEsquemaSalidas = async () => {
           alumno_id TEXT,
           alumno_nombre TEXT NOT NULL,
           permiso_id TEXT,
+          permiso_global_id TEXT,
           permiso_nombre TEXT NOT NULL,
           fecha_salida TEXT NOT NULL,
           fecha_regreso TEXT,
@@ -196,6 +211,7 @@ export const asegurarEsquemaSalidas = async () => {
           alumno_id TEXT,
           alumno_nombre TEXT NOT NULL,
           permiso_id TEXT,
+          permiso_global_id TEXT,
           permiso_nombre TEXT NOT NULL,
           fecha_solicitud TEXT NOT NULL,
           FOREIGN KEY (clase_id)
@@ -247,6 +263,78 @@ export const asegurarEsquemaSalidas = async () => {
  */
 const asegurarPermisoUrgencia = async (idClase: string) => {
   const db = await asegurarEsquemaSalidas();
+  // Compatibilidad con instalaciones anteriores.
+  await asegurarColumnaSQLite(
+    db,
+    "permisos_salida",
+    "activo",
+    "INTEGER NOT NULL DEFAULT 1",
+  );
+
+  await asegurarColumnaSQLite(
+    db,
+    "permisos_salida",
+    "es_urgencia",
+    "INTEGER NOT NULL DEFAULT 0",
+  );
+
+  // Agregar las columnas globales sin eliminar las antiguas.
+  await asegurarColumnaSQLite(
+    db,
+    "registros_salidas",
+    "permiso_global_id",
+    "TEXT",
+  );
+
+  await asegurarColumnaSQLite(
+    db,
+    "fila_espera_salidas",
+    "permiso_global_id",
+    "TEXT",
+  );
+
+  await asegurarColumnaSQLite(
+    db,
+    "permisos_salida_globales",
+    "origen_clase",
+    "TEXT NOT NULL DEFAULT ''",
+  );
+
+  // MIGRACIÓN:
+  // Copiar todos los permisos anteriores conservando sus UUID.
+  await db.runAsync(`
+    INSERT OR IGNORE INTO permisos_salida_globales (
+      id,
+      nombre,
+      descripcion,
+      created_at,
+      updated_at,
+      activo,
+      es_urgencia,
+      origen_clase
+    )
+    SELECT
+      p.id,
+      p.nombre,
+      COALESCE(p.descripcion, ''),
+      p.created_at,
+      p.updated_at,
+      COALESCE(p.activo, 1),
+      COALESCE(p.es_urgencia, 0),
+      CASE
+        WHEN c.id IS NULL THEN ''
+        ELSE TRIM(
+          COALESCE(c.clase, '') ||
+          ' · ' ||
+          COALESCE(c.escuela, '') ||
+          ' · Grupo ' ||
+          COALESCE(c.grupo, '')
+        )
+      END
+    FROM permisos_salida AS p
+    LEFT JOIN clase AS c
+      ON c.id = p.clase_id;
+  `);
 
   await ejecutarMutacionSerializada(async () => {
     await db.withTransactionAsync(async () => {
@@ -508,7 +596,10 @@ export const obtenerSolicitudEsperaAlumno = async (
           f.clase_id,
           f.alumno_id,
           f.alumno_nombre,
-          f.permiso_id,
+          COALESCE(
+            f.permiso_global_id,
+            f.permiso_id
+          ) AS permiso_id,
           f.permiso_nombre,
           f.fecha_solicitud,
           COALESCE(p.es_urgencia, 0) AS es_urgencia,
@@ -525,8 +616,11 @@ export const obtenerSolicitudEsperaAlumno = async (
               )
           ) AS posicion
         FROM fila_espera_salidas AS f
-        LEFT JOIN permisos_salida AS p
-          ON p.id = f.permiso_id
+        LEFT JOIN permisos_salida_globales AS p
+        ON p.id = COALESCE(
+          f.permiso_global_id,
+          f.permiso_id
+        )
         WHERE f.clase_id = ?
           AND f.alumno_id = ?
         LIMIT 1;
