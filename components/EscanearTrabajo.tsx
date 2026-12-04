@@ -4,14 +4,14 @@ import * as Haptics from "expo-haptics";
 import * as Speech from "expo-speech";
 import { useMemo, useRef, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    Modal,
-    Pressable,
-    ScrollView,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 
 type TrabajoQR = {
@@ -66,6 +66,7 @@ export default function EscanearTrabajo({
 
   const [alumno, setAlumno] = useState<AlumnoQR | null>(null);
   const [mostrarAsignacion, setMostrarAsignacion] = useState(false);
+  const [mensajeGuardado, setMensajeGuardado] = useState("");
 
   const [trabajoId, setTrabajoId] = useState("");
   const [calificacion, setCalificacion] = useState("");
@@ -196,6 +197,7 @@ export default function EscanearTrabajo({
 
       codigoProcesadoRef.current = false;
       setMensajeEscaneo("");
+      setMensajeGuardado("");
       setProcesando(false);
       setEscaneando(true);
     } catch (error) {
@@ -266,6 +268,7 @@ export default function EscanearTrabajo({
       setAlumno(alumnoEncontrado);
       setTrabajoId("");
       setCalificacion("");
+      setMensajeGuardado("");
 
       setEscaneando(false);
       setProcesando(false);
@@ -290,6 +293,7 @@ export default function EscanearTrabajo({
     setAlumno(null);
     setTrabajoId("");
     setCalificacion("");
+    setMensajeGuardado("");
   };
 
   const guardarValor = async (valor: string) => {
@@ -310,14 +314,11 @@ export default function EscanearTrabajo({
         const nombreAlumno = alumno.nombre;
         const nombreTrabajo = trabajoSeleccionado.nombre;
 
-        setMostrarAsignacion(false);
-        setAlumno(null);
+        // Mantener al alumno y la ventana para continuar con otro trabajo.
         setTrabajoId("");
         setCalificacion("");
-
-        Alert.alert(
-          "Calificación guardada",
-          `Se guardó la calificación de ${nombreAlumno} en ${nombreTrabajo}.`,
+        setMensajeGuardado(
+          `Se guardó ${nombreTrabajo}. Puedes seleccionar otro trabajo para continuar calificando a ${nombreAlumno}.`,
         );
       }
     } catch (error) {
@@ -625,6 +626,31 @@ export default function EscanearTrabajo({
                 </Text>
               </View>
 
+              {mensajeGuardado ? (
+                <View
+                  style={{
+                    marginTop: 12,
+                    padding: 11,
+                    borderWidth: 1,
+                    borderColor: modoOscuro ? "#166534" : "#bbf7d0",
+                    borderRadius: 12,
+                    backgroundColor: modoOscuro ? "#052e16" : "#f0fdf4",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: modoOscuro ? "#86efac" : "#15803d",
+                      fontSize: 12,
+                      fontWeight: "700",
+                      lineHeight: 18,
+                      textAlign: "center",
+                    }}
+                  >
+                    ✓ {mensajeGuardado}
+                  </Text>
+                </View>
+              ) : null}
+
               <Text
                 style={{
                   marginTop: 18,
@@ -646,6 +672,7 @@ export default function EscanearTrabajo({
                     onPress={() => {
                       setTrabajoId(trabajo.id);
                       setCalificacion("");
+                      setMensajeGuardado("");
                     }}
                     disabled={guardando}
                     style={{
@@ -767,7 +794,7 @@ export default function EscanearTrabajo({
                               fontWeight: "800",
                             }}
                           >
-                            Guardar calificación
+                            ✓ Guardar calificación
                           </Text>
                         )}
                       </Pressable>

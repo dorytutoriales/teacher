@@ -624,6 +624,11 @@ export default function PantallaCalificaciones() {
 
   const [guardandoConfiguracion, setGuardandoConfiguracion] = useState(false);
   const [eliminandoTrabajo, setEliminandoTrabajo] = useState(false);
+  const [moviendoTrabajo, setMoviendoTrabajo] = useState(false);
+
+  const indiceTrabajoConfigurando = trabajoConfigurando
+    ? trabajos.findIndex((trabajo) => trabajo.id === trabajoConfigurando.id)
+    : -1;
 
   const [calificacionMinimaTotal, setCalificacionMinimaTotal] = useState(0);
   const [calificacionMaximaTotal, setCalificacionMaximaTotal] = useState(10);
@@ -1198,6 +1203,7 @@ export default function PantallaCalificaciones() {
     if (
       guardandoConfiguracion ||
       eliminandoTrabajo ||
+      moviendoTrabajo ||
       guardandoConfiguracionTotal
     ) {
       return;
@@ -1233,11 +1239,90 @@ export default function PantallaCalificaciones() {
   };
 
   const cerrarConfiguracionTrabajo = () => {
-    if (guardandoConfiguracion || eliminandoTrabajo) {
+    if (guardandoConfiguracion || eliminandoTrabajo || moviendoTrabajo) {
       return;
     }
 
     limpiarConfiguracionTrabajo();
+  };
+
+  const moverTrabajo = async (direccion: -1 | 1) => {
+    if (
+      !trabajoConfigurando ||
+      moviendoTrabajo ||
+      guardandoConfiguracion ||
+      eliminandoTrabajo
+    ) {
+      return;
+    }
+
+    const indiceActual = trabajos.findIndex(
+      (trabajo) => trabajo.id === trabajoConfigurando.id,
+    );
+    const indiceDestino = indiceActual + direccion;
+
+    if (
+      indiceActual < 0 ||
+      indiceDestino < 0 ||
+      indiceDestino >= trabajos.length
+    ) {
+      return;
+    }
+
+    const trabajosReordenados = [...trabajos];
+    const trabajoMovido = trabajosReordenados[indiceActual];
+
+    if (!trabajoMovido) {
+      return;
+    }
+
+    trabajosReordenados.splice(indiceActual, 1);
+    trabajosReordenados.splice(indiceDestino, 0, trabajoMovido);
+
+    const trabajosConPosicion = trabajosReordenados.map((trabajo, indice) => ({
+      ...trabajo,
+      posicion: indice + 1,
+    }));
+
+    setMoviendoTrabajo(true);
+
+    try {
+      const db = await ejecutarConTiempoMaximo(obtenerBaseDatos());
+
+      await ejecutarConTiempoMaximo(
+        db.withTransactionAsync(async () => {
+          for (const trabajo of trabajosConPosicion) {
+            await db.runAsync(
+              `
+                UPDATE trabajos_calificaciones
+                SET posicion = ?
+                WHERE id = ?
+                  AND clase = ?;
+              `,
+              [trabajo.posicion, trabajo.id, idClase],
+            );
+          }
+        }),
+      );
+
+      setTrabajos(trabajosConPosicion);
+
+      const trabajoActualizado = trabajosConPosicion.find(
+        (trabajo) => trabajo.id === trabajoConfigurando.id,
+      );
+
+      if (trabajoActualizado) {
+        setTrabajoConfigurando(trabajoActualizado);
+      }
+    } catch (error) {
+      console.error("Error al cambiar el orden de los trabajos:", error);
+      Alert.alert(
+        "Error",
+        "No fue posible cambiar la posición del trabajo o proyecto.",
+      );
+    } finally {
+      setMoviendoTrabajo(false);
+    }
   };
 
   const agregarRubro = () => {
@@ -1292,7 +1377,12 @@ export default function PantallaCalificaciones() {
   };
 
   const guardarConfiguracionTrabajo = async () => {
-    if (!trabajoConfigurando || guardandoConfiguracion || eliminandoTrabajo) {
+    if (
+      !trabajoConfigurando ||
+      guardandoConfiguracion ||
+      eliminandoTrabajo ||
+      moviendoTrabajo
+    ) {
       return;
     }
 
@@ -1463,7 +1553,7 @@ export default function PantallaCalificaciones() {
   };
 
   const eliminarTrabajo = async (trabajo: TrabajoCalificacion) => {
-    if (eliminandoTrabajo || guardandoConfiguracion) {
+    if (eliminandoTrabajo || guardandoConfiguracion || moviendoTrabajo) {
       return;
     }
 
@@ -2704,6 +2794,114 @@ export default function PantallaCalificaciones() {
                 Configurar trabajo
               </Text>
 
+              {trabajoConfigurando ? (
+                <View
+                  style={{
+                    marginTop: 16,
+                    padding: 12,
+                    borderWidth: 1,
+                    borderColor: modoOscuro ? "#334155" : "#dbeafe",
+                    borderRadius: 12,
+                    backgroundColor: modoOscuro ? "#1e293b" : "#eff6ff",
+                  }}
+                >
+                  <Text
+                    style={{
+                      marginBottom: 9,
+                      color: modoOscuro ? "#bfdbfe" : "#1d4ed8",
+                      fontSize: 13,
+                      fontWeight: "700",
+                      textAlign: "center",
+                    }}
+                  >
+                    Posición: {indiceTrabajoConfigurando + 1} de{" "}
+                    {trabajos.length}
+                  </Text>
+
+                  <View style={{ flexDirection: "row" }}>
+                    <Pressable
+                      onPress={() => void moverTrabajo(-1)}
+                      disabled={
+                        moviendoTrabajo ||
+                        guardandoConfiguracion ||
+                        eliminandoTrabajo ||
+                        indiceTrabajoConfigurando <= 0
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Mover trabajo a la izquierda"
+                      style={{
+                        flex: 1,
+                        minHeight: 42,
+                        marginRight: 5,
+                        borderRadius: 9,
+                        backgroundColor: modoOscuro ? "#334155" : "#dbeafe",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        opacity:
+                          moviendoTrabajo || indiceTrabajoConfigurando <= 0
+                            ? 0.45
+                            : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: modoOscuro ? "#e2e8f0" : "#1e40af",
+                          fontSize: 12,
+                          fontWeight: "700",
+                        }}
+                      >
+                        ← Mover a la izquierda
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => void moverTrabajo(1)}
+                      disabled={
+                        moviendoTrabajo ||
+                        guardandoConfiguracion ||
+                        eliminandoTrabajo ||
+                        indiceTrabajoConfigurando < 0 ||
+                        indiceTrabajoConfigurando >= trabajos.length - 1
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Mover trabajo a la derecha"
+                      style={{
+                        flex: 1,
+                        minHeight: 42,
+                        marginLeft: 5,
+                        borderRadius: 9,
+                        backgroundColor: modoOscuro ? "#334155" : "#dbeafe",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        opacity:
+                          moviendoTrabajo ||
+                          indiceTrabajoConfigurando >= trabajos.length - 1
+                            ? 0.45
+                            : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: modoOscuro ? "#e2e8f0" : "#1e40af",
+                          fontSize: 12,
+                          fontWeight: "700",
+                        }}
+                      >
+                        Mover a la derecha →
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {moviendoTrabajo ? (
+                    <ActivityIndicator
+                      style={{ marginTop: 8 }}
+                      size="small"
+                      color={modoOscuro ? "#93c5fd" : "#2563eb"}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+
               <Text
                 style={{
                   marginTop: 20,
@@ -2753,7 +2951,11 @@ export default function PantallaCalificaciones() {
               <View>
                 <Pressable
                   onPress={() => setTipoEvaluacionConfigurando("numerica")}
-                  disabled={guardandoConfiguracion || eliminandoTrabajo}
+                  disabled={
+                    guardandoConfiguracion ||
+                    eliminandoTrabajo ||
+                    moviendoTrabajo
+                  }
                   style={{
                     minHeight: 48,
                     borderWidth: 1,
@@ -2805,7 +3007,11 @@ export default function PantallaCalificaciones() {
 
                 <Pressable
                   onPress={() => setTipoEvaluacionConfigurando("rubrica")}
-                  disabled={guardandoConfiguracion || eliminandoTrabajo}
+                  disabled={
+                    guardandoConfiguracion ||
+                    eliminandoTrabajo ||
+                    moviendoTrabajo
+                  }
                   style={{
                     marginTop: 8,
                     minHeight: 48,
@@ -2861,7 +3067,11 @@ export default function PantallaCalificaciones() {
                   onPress={() =>
                     setTipoEvaluacionConfigurando("verdadero_falso")
                   }
-                  disabled={guardandoConfiguracion || eliminandoTrabajo}
+                  disabled={
+                    guardandoConfiguracion ||
+                    eliminandoTrabajo ||
+                    moviendoTrabajo
+                  }
                   style={{
                     marginTop: 8,
                     minHeight: 48,
@@ -3054,7 +3264,11 @@ export default function PantallaCalificaciones() {
 
                     <Pressable
                       onPress={agregarRubro}
-                      disabled={guardandoConfiguracion || eliminandoTrabajo}
+                      disabled={
+                        guardandoConfiguracion ||
+                        eliminandoTrabajo ||
+                        moviendoTrabajo
+                      }
                       style={{
                         minHeight: 38,
                         borderRadius: 10,
@@ -3064,7 +3278,11 @@ export default function PantallaCalificaciones() {
                         justifyContent: "center",
                         paddingHorizontal: 12,
                         opacity:
-                          guardandoConfiguracion || eliminandoTrabajo ? 0.6 : 1,
+                          guardandoConfiguracion ||
+                          eliminandoTrabajo ||
+                          moviendoTrabajo
+                            ? 0.6
+                            : 1,
                       }}
                     >
                       <FontAwesomeIcon
@@ -3184,7 +3402,11 @@ export default function PantallaCalificaciones() {
 
                         <Pressable
                           onPress={() => eliminarRubro(rubro.id)}
-                          disabled={guardandoConfiguracion || eliminandoTrabajo}
+                          disabled={
+                            guardandoConfiguracion ||
+                            eliminandoTrabajo ||
+                            moviendoTrabajo
+                          }
                           accessibilityRole="button"
                           accessibilityLabel={`Eliminar rubro ${rubro.nombre}`}
                           style={{
@@ -3230,7 +3452,9 @@ export default function PantallaCalificaciones() {
 
               <Pressable
                 onPress={confirmarEliminarTrabajo}
-                disabled={guardandoConfiguracion || eliminandoTrabajo}
+                disabled={
+                  guardandoConfiguracion || eliminandoTrabajo || moviendoTrabajo
+                }
                 style={{
                   marginTop: 22,
                   minHeight: 46,
@@ -3242,7 +3466,11 @@ export default function PantallaCalificaciones() {
                   alignItems: "center",
                   justifyContent: "center",
                   opacity:
-                    guardandoConfiguracion || eliminandoTrabajo ? 0.6 : 1,
+                    guardandoConfiguracion ||
+                    eliminandoTrabajo ||
+                    moviendoTrabajo
+                      ? 0.6
+                      : 1,
                 }}
               >
                 {eliminandoTrabajo ? (
@@ -3266,7 +3494,11 @@ export default function PantallaCalificaciones() {
               <View style={{ marginTop: 18, flexDirection: "row" }}>
                 <Pressable
                   onPress={cerrarConfiguracionTrabajo}
-                  disabled={guardandoConfiguracion || eliminandoTrabajo}
+                  disabled={
+                    guardandoConfiguracion ||
+                    eliminandoTrabajo ||
+                    moviendoTrabajo
+                  }
                   style={{
                     flex: 1,
                     minHeight: 46,
@@ -3277,7 +3509,11 @@ export default function PantallaCalificaciones() {
                     justifyContent: "center",
                     marginRight: 7,
                     opacity:
-                      guardandoConfiguracion || eliminandoTrabajo ? 0.6 : 1,
+                      guardandoConfiguracion ||
+                      eliminandoTrabajo ||
+                      moviendoTrabajo
+                        ? 0.6
+                        : 1,
                   }}
                 >
                   <Text
@@ -3293,7 +3529,11 @@ export default function PantallaCalificaciones() {
 
                 <Pressable
                   onPress={() => void guardarConfiguracionTrabajo()}
-                  disabled={guardandoConfiguracion || eliminandoTrabajo}
+                  disabled={
+                    guardandoConfiguracion ||
+                    eliminandoTrabajo ||
+                    moviendoTrabajo
+                  }
                   style={{
                     flex: 1,
                     minHeight: 46,
@@ -3303,7 +3543,11 @@ export default function PantallaCalificaciones() {
                     justifyContent: "center",
                     marginLeft: 7,
                     opacity:
-                      guardandoConfiguracion || eliminandoTrabajo ? 0.6 : 1,
+                      guardandoConfiguracion ||
+                      eliminandoTrabajo ||
+                      moviendoTrabajo
+                        ? 0.6
+                        : 1,
                   }}
                 >
                   {guardandoConfiguracion ? (
