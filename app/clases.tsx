@@ -1,16 +1,17 @@
 import { ejecutarConTiempoMaximo } from "@/lib/database";
 import { asegurarTablaEscuelas } from "@/lib/escuelas";
 import {
-    faArrowLeft,
-    faBookOpen,
-    faDatabase,
-    faFloppyDisk,
-    faMoon,
-    faPen,
-    faPlus,
-    faSun,
-    faTrash,
-    faXmark,
+  faArrowLeft,
+  faBookOpen,
+  faDatabase,
+  faFloppyDisk,
+  faMoon,
+  faPen,
+  faPlus,
+  faQrcode,
+  faSun,
+  faTrash,
+  faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import * as Crypto from "expo-crypto";
@@ -19,17 +20,17 @@ import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
 import { useEffect, useMemo, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    FlatList,
-    KeyboardAvoidingView,
-    Modal,
-    Platform,
-    Pressable,
-    ScrollView,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -192,6 +193,11 @@ export default function PantallaClases() {
   // Abrir base de datos.
   const abrirBaseDatos = () => {
     router.push("/base-datos");
+  };
+
+  // Abrir el catálogo compartido de permisos de salida.
+  const abrirPermisosSalida = () => {
+    router.push("/permisos-salida");
   };
 
   // Cerrar modal.
@@ -455,6 +461,23 @@ export default function PantallaClases() {
             <FontAwesomeIcon icon={faPlus} size={20} color="#ffffff" />
           </Pressable>
         </View>
+
+        {/* Catálogo compartido de permisos */}
+        <Pressable
+          onPress={abrirPermisosSalida}
+          accessibilityRole="button"
+          accessibilityLabel="Administrar permisos compartidos para salir del salón"
+          className="mt-4 min-h-12 w-full flex-row items-center justify-center rounded-xl border border-blue-300 bg-blue-50 px-4 py-3 active:opacity-70 dark:border-blue-800 dark:bg-blue-950"
+        >
+          <FontAwesomeIcon
+            icon={faQrcode}
+            size={18}
+            color={modoOscuro ? "#93c5fd" : "#1d4ed8"}
+          />
+          <Text className="ml-2 text-center text-sm font-bold text-blue-700 dark:text-blue-200">
+            Permisos para salir del salón
+          </Text>
+        </Pressable>
 
         {/* Título de lista */}
         <Text className="mb-4 mt-8 text-lg font-bold text-slate-900 dark:text-white">

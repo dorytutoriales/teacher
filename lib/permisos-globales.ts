@@ -58,6 +58,17 @@ export const obtenerPermisosSalidaGlobales = async () => {
           origen_clase
         FROM permisos_salida_globales
         WHERE activo = 1
+          AND (
+            es_urgencia = 0
+            OR id = (
+              SELECT id
+              FROM permisos_salida_globales
+              WHERE activo = 1
+                AND es_urgencia = 1
+              ORDER BY created_at ASC, id ASC
+              LIMIT 1
+            )
+          )
         ORDER BY
           es_urgencia DESC,
           created_at DESC,

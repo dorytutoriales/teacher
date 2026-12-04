@@ -1,3 +1,4 @@
+import { obtenerPermisosSalidaGlobales } from "@/lib/permisos-globales";
 import {
   actualizarRegistroSalida,
   actualizarSolicitudEspera,
@@ -7,7 +8,6 @@ import {
   eliminarSolicitudEspera,
   guardarPermisoSalida,
   obtenerFilaEspera,
-  obtenerPermisosSalida,
   obtenerRegistrosSalidas,
   obtenerSalidaAbiertaAlumno,
   obtenerSalidasAbiertas,
@@ -411,24 +411,23 @@ export default function PantallaSalidas() {
   );
 
   const cargarPermisos = useCallback(async () => {
-    if (!idClase) {
-      setCargandoPermisos(false);
-      return;
-    }
-
     try {
-      const permisosGuardados = await obtenerPermisosSalida(idClase);
+      const permisosGuardados = await obtenerPermisosSalidaGlobales();
       setPermisos(permisosGuardados);
     } catch (error) {
-      console.error("Error al cargar los permisos de salida:", error);
+      console.error("Error al cargar los permisos compartidos:", error);
       Alert.alert(
         "Error",
-        "No fue posible cargar los permisos para salir del salón.",
+        "No fue posible cargar el catálogo compartido de permisos.",
       );
     } finally {
       setCargandoPermisos(false);
     }
-  }, [idClase]);
+  }, []);
+
+  const abrirCatalogoPermisos = () => {
+    router.push("/permisos-salida");
+  };
 
   const cargarHistorial = useCallback(async () => {
     if (!idClase) {
@@ -590,7 +589,7 @@ export default function PantallaSalidas() {
           setMensajeEscaneo(
             etapaEscaneo === "alumno"
               ? "Código incorrecto. Primero debes escanear el QR de un alumno válido de esta clase."
-              : "Código incorrecto. Ahora debes escanear el QR de un permiso válido de esta clase.",
+              : "Código incorrecto. Ahora debes escanear el QR de un permiso activo del catálogo compartido.",
           );
           return;
         }
@@ -693,27 +692,26 @@ export default function PantallaSalidas() {
         const permiso = await db.getFirstAsync<PermisoSalida>(
           `
             SELECT
-              p.id,
-              p.clase_id,
-              p.nombre,
-              p.descripcion,
-              p.created_at,
-              p.updated_at,
-              p.activo,
-              p.es_urgencia
-            FROM permisos_salida AS p
-            WHERE p.id = ?
-              AND p.clase_id = ?
-              AND p.activo = 1
+              id,
+              nombre,
+              descripcion,
+              created_at,
+              updated_at,
+              activo,
+              es_urgencia,
+              origen_clase
+            FROM permisos_salida_globales
+            WHERE id = ?
+              AND activo = 1
             LIMIT 1;
           `,
-          [idQR, idClase],
+          [idQR],
         );
 
         if (!permiso) {
           reproducirResultado(false);
           setMensajeEscaneo(
-            "Permiso no encontrado. Escanea el código QR de un permiso creado para esta clase.",
+            "Permiso no encontrado. Escanea el código QR de un permiso activo del catálogo compartido.",
           );
           return;
         }
@@ -1296,12 +1294,12 @@ export default function PantallaSalidas() {
             </View>
 
             <Pressable
-              onPress={abrirNuevoPermiso}
+              onPress={abrirCatalogoPermisos}
               accessibilityRole="button"
               className="mt-5 min-h-14 w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-4 py-4 active:opacity-70 dark:bg-blue-500"
             >
               <Text className="text-center text-base font-bold text-white">
-                + Agregar permiso para salir del salón
+                Administrar permisos compartidos
               </Text>
             </Pressable>
 
@@ -1316,103 +1314,24 @@ export default function PantallaSalidas() {
               </Text>
             </Pressable>
 
-            <Pressable
-              onPress={abrirTodosLosCodigosQR}
-              accessibilityRole="button"
-              disabled={permisos.length === 0}
-              className="mt-3 min-h-12 w-full items-center justify-center rounded-xl border border-blue-300 bg-blue-50 px-4 py-3 active:opacity-70 dark:border-blue-800 dark:bg-blue-950"
-              style={{ opacity: permisos.length === 0 ? 0.5 : 1 }}
-            >
-              <Text className="text-center text-sm font-bold text-blue-700 dark:text-blue-200">
-                Exportar todos los códigos QR de los permisos
+            <View className="mt-7 rounded-2xl border border-blue-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+              <Text className="text-base font-extrabold text-slate-900 dark:text-white">
+                Catálogo compartido de permisos
               </Text>
-            </Pressable>
-
-            <View className="mt-7">
-              <Text className="text-lg font-extrabold text-black dark:text-white">
-                Permisos para salir del salón
-              </Text>
-              <Text className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Los códigos QR contienen el UUID único de cada permiso.
-              </Text>
+              {cargandoPermisos ? (
+                <ActivityIndicator
+                  color="#2563eb"
+                  size="small"
+                  style={{ marginTop: 12 }}
+                />
+              ) : (
+                <Text className="mt-2 text-sm leading-5 text-slate-600 dark:text-slate-300">
+                  Hay {permisos.length} permisos activos disponibles para todas
+                  tus clases y escuelas. Los permisos y sus códigos QR se
+                  administran desde una sola pantalla.
+                </Text>
+              )}
             </View>
-
-            {cargandoPermisos ? (
-              <View className="py-8">
-                <ActivityIndicator color="#2563eb" size="large" />
-              </View>
-            ) : permisos.length === 0 ? (
-              <View className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-8 dark:border-slate-700 dark:bg-slate-800">
-                <Text className="text-center text-sm font-semibold text-slate-600 dark:text-slate-300">
-                  Todavía no hay permisos para esta clase.
-                </Text>
-                <Text className="mt-2 text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
-                  Presiona “Agregar permiso para salir del salón” para crear el
-                  primero.
-                </Text>
-              </View>
-            ) : (
-              <View className="mt-3 gap-3">
-                {permisos.map((permiso) => (
-                  <View
-                    key={permiso.id}
-                    className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800"
-                  >
-                    <Text className="text-base font-extrabold text-slate-900 dark:text-white">
-                      {permiso.nombre}
-                    </Text>
-                    <Text className="mt-1 text-sm leading-5 text-slate-600 dark:text-slate-300">
-                      {permiso.descripcion || "Sin descripción"}
-                    </Text>
-                    {permiso.es_urgencia === 1 ? (
-                      <Text className="mt-2 text-xs font-extrabold text-amber-600 dark:text-amber-300">
-                        PERMISO PRECARGADO · HASTA 2 ALUMNOS FUERA
-                      </Text>
-                    ) : null}
-                    <Text
-                      selectable
-                      className="mt-2 text-[10px] text-slate-400 dark:text-slate-500"
-                    >
-                      UUID: {permiso.id}
-                    </Text>
-
-                    <View className="mt-4 flex-row flex-wrap gap-2">
-                      {permiso.es_urgencia !== 1 ? (
-                        <Pressable
-                          onPress={() => abrirEdicionPermiso(permiso)}
-                          accessibilityRole="button"
-                          className="min-h-10 flex-1 items-center justify-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
-                        >
-                          <Text className="text-xs font-bold text-white">
-                            Editar
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                      {permiso.es_urgencia !== 1 ? (
-                        <Pressable
-                          onPress={() => confirmarEliminarPermiso(permiso)}
-                          accessibilityRole="button"
-                          className="min-h-10 flex-1 items-center justify-center rounded-lg bg-red-600 px-3 py-2 active:opacity-70"
-                        >
-                          <Text className="text-xs font-bold text-white">
-                            Eliminar
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                      <Pressable
-                        onPress={() => abrirCodigoQRPermiso(permiso)}
-                        accessibilityRole="button"
-                        className="min-h-10 flex-1 items-center justify-center rounded-lg bg-emerald-600 px-3 py-2 active:opacity-70"
-                      >
-                        <Text className="text-xs font-bold text-white">
-                          Código QR
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ))}
-              </View>
-            )}
 
             <View className="mt-8">
               <Text className="text-lg font-extrabold text-black dark:text-white">

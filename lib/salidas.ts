@@ -1,7 +1,6 @@
 import {
   asegurarEsquemaBaseDatos,
   ejecutarConTiempoMaximo,
-  obtenerBaseDatos,
 } from "@/lib/database";
 import * as Crypto from "expo-crypto";
 
@@ -246,6 +245,90 @@ export const asegurarEsquemaSalidas = async () => {
           ADD COLUMN es_urgencia INTEGER NOT NULL DEFAULT 0;
         `);
       }
+
+      // Garantizar las columnas globales en instalaciones anteriores.
+      await asegurarColumnaSQLite(
+        db,
+        "registros_salidas",
+        "permiso_global_id",
+        "TEXT",
+      );
+      await asegurarColumnaSQLite(
+        db,
+        "fila_espera_salidas",
+        "permiso_global_id",
+        "TEXT",
+      );
+      await asegurarColumnaSQLite(
+        db,
+        "permisos_salida_globales",
+        "origen_clase",
+        "TEXT NOT NULL DEFAULT ''",
+      );
+
+      // Migrar todos los permisos de las clases al catálogo compartido.
+      // Se conservan los UUID, los nombres, las descripciones y los QR.
+      await db.withTransactionAsync(async () => {
+        await db.runAsync(`
+          INSERT OR IGNORE INTO permisos_salida_globales (
+            id,
+            nombre,
+            descripcion,
+            created_at,
+            updated_at,
+            activo,
+            es_urgencia,
+            origen_clase
+          )
+          SELECT
+            p.id,
+            p.nombre,
+            COALESCE(p.descripcion, ''),
+            p.created_at,
+            p.updated_at,
+            COALESCE(p.activo, 1),
+            COALESCE(p.es_urgencia, 0),
+            CASE
+              WHEN c.id IS NULL THEN ''
+              ELSE TRIM(
+                COALESCE(c.clase, '') ||
+                ' · ' ||
+                COALESCE(c.escuela, '') ||
+                ' · Grupo ' ||
+                COALESCE(c.grupo, '')
+              )
+            END
+          FROM permisos_salida AS p
+          LEFT JOIN clase AS c
+            ON c.id = p.clase_id;
+        `);
+
+        // Vincular al catálogo global los registros y turnos históricos.
+        // Se conserva también permiso_id para no romper las referencias antiguas.
+        await db.runAsync(`
+          UPDATE registros_salidas
+          SET permiso_global_id = permiso_id
+          WHERE permiso_global_id IS NULL
+            AND permiso_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM permisos_salida_globales AS p
+              WHERE p.id = registros_salidas.permiso_id
+            );
+        `);
+
+        await db.runAsync(`
+          UPDATE fila_espera_salidas
+          SET permiso_global_id = permiso_id
+          WHERE permiso_global_id IS NULL
+            AND permiso_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM permisos_salida_globales AS p
+              WHERE p.id = fila_espera_salidas.permiso_id
+            );
+        `);
+      });
     })().catch((error) => {
       promesaEsquemaSalidas = null;
       throw error;
@@ -529,7 +612,7 @@ export const obtenerSalidaAbiertaAlumno = async (
           clase_id,
           alumno_id,
           alumno_nombre,
-          permiso_id,
+          COALESCE(permiso_global_id, permiso_id) AS permiso_id,
           permiso_nombre,
           fecha_salida,
           fecha_regreso,
@@ -563,7 +646,7 @@ export const obtenerSalidasAbiertas = async (idClase: string) => {
           clase_id,
           alumno_id,
           alumno_nombre,
-          permiso_id,
+          COALESCE(permiso_global_id, permiso_id) AS permiso_id,
           permiso_nombre,
           fecha_salida,
           fecha_regreso,
@@ -654,13 +737,12 @@ export const actualizarSolicitudEspera = async (
       }>(
         `
           SELECT id, nombre
-          FROM permisos_salida
+          FROM permisos_salida_globales
           WHERE id = ?
-            AND clase_id = ?
             AND activo = 1
           LIMIT 1;
         `,
-        [datos.permisoId, idClase],
+        [datos.permisoId],
       );
 
       if (!permiso) {
@@ -672,7 +754,8 @@ export const actualizarSolicitudEspera = async (
           UPDATE fila_espera_salidas
           SET
             alumno_nombre = ?,
-            permiso_id = ?,
+            permiso_id = NULL,
+            permiso_global_id = ?,
             permiso_nombre = ?
           WHERE id = ?
             AND clase_id = ?;
@@ -740,13 +823,12 @@ export const registrarEscaneoSalida = async (datos: {
       const permiso = await db.getFirstAsync<PermisoCapacidad>(
         `
           SELECT id, nombre, es_urgencia
-          FROM permisos_salida
+          FROM permisos_salida_globales
           WHERE id = ?
-            AND clase_id = ?
             AND activo = 1
           LIMIT 1;
         `,
-        [datos.idPermiso, datos.idClase],
+        [datos.idPermiso],
       );
 
       if (!permiso) {
@@ -798,17 +880,15 @@ export const registrarEscaneoSalida = async (datos: {
         [datos.idClase, datos.idAlumno],
       );
 
-      /*
-       * Si el alumno ya estaba esperando, se actualizan sus datos
-       * con el QR del permiso recién escaneado, sin cambiar su posición.
-       */
+      // Si el alumno ya esperaba, actualizar su permiso sin cambiar su turno.
       if (solicitudExistente) {
         await db.runAsync(
           `
             UPDATE fila_espera_salidas
             SET
               alumno_nombre = ?,
-              permiso_id = ?,
+              permiso_id = NULL,
+              permiso_global_id = ?,
               permiso_nombre = ?
             WHERE id = ?
               AND clase_id = ?;
@@ -823,15 +903,12 @@ export const registrarEscaneoSalida = async (datos: {
         );
       }
 
-      // Comprueba quién ocupa el primer lugar de la fila.
       const primeraSolicitud = await obtenerSiguienteSolicitud(
         db,
         datos.idClase,
       );
 
       const esTurnoActual = primeraSolicitud?.alumno_id === datos.idAlumno;
-
-      // Nadie nuevo puede adelantarse a los alumnos que ya esperan.
       const hayAlguienAntes = primeraSolicitud !== null && !esTurnoActual;
 
       if (totalFuera >= limite || hayAlguienAntes) {
@@ -849,10 +926,11 @@ export const registrarEscaneoSalida = async (datos: {
                 alumno_id,
                 alumno_nombre,
                 permiso_id,
+                permiso_global_id,
                 permiso_nombre,
                 fecha_solicitud
               )
-              VALUES (?, ?, ?, ?, ?, ?, ?);
+              VALUES (?, ?, ?, ?, NULL, ?, ?, ?);
             `,
             [
               idSolicitud,
@@ -908,7 +986,6 @@ export const registrarEscaneoSalida = async (datos: {
         return;
       }
 
-      // Es el turno del alumno y existe espacio.
       if (solicitudExistente) {
         await db.runAsync(
           `
@@ -928,12 +1005,13 @@ export const registrarEscaneoSalida = async (datos: {
             alumno_id,
             alumno_nombre,
             permiso_id,
+            permiso_global_id,
             permiso_nombre,
             fecha_salida,
             fecha_regreso,
             estado
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'salida');
+          VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, 'salida');
         `,
         [
           Crypto.randomUUID(),
@@ -971,7 +1049,7 @@ const obtenerSiguienteSolicitud = async (
         f.clase_id,
         f.alumno_id,
         f.alumno_nombre,
-        f.permiso_id,
+        COALESCE(f.permiso_global_id, f.permiso_id) AS permiso_id,
         f.permiso_nombre,
         f.fecha_solicitud,
         COALESCE(p.es_urgencia, 0) AS es_urgencia,
@@ -988,8 +1066,8 @@ const obtenerSiguienteSolicitud = async (
             )
         ) AS posicion
       FROM fila_espera_salidas AS f
-      LEFT JOIN permisos_salida AS p
-        ON p.id = f.permiso_id
+      LEFT JOIN permisos_salida_globales AS p
+        ON p.id = COALESCE(f.permiso_global_id, f.permiso_id)
       WHERE f.clase_id = ?
       ORDER BY f.fecha_solicitud ASC, f.id ASC
       LIMIT 1;
@@ -1075,7 +1153,7 @@ export const obtenerFilaEspera = async (idClase: string) => {
           f.clase_id,
           f.alumno_id,
           f.alumno_nombre,
-          f.permiso_id,
+          COALESCE(f.permiso_global_id, f.permiso_id) AS permiso_id,
           f.permiso_nombre,
           f.fecha_solicitud,
           COALESCE(p.es_urgencia, 0) AS es_urgencia,
@@ -1092,8 +1170,8 @@ export const obtenerFilaEspera = async (idClase: string) => {
               )
           ) AS posicion
         FROM fila_espera_salidas AS f
-        LEFT JOIN permisos_salida AS p
-          ON p.id = f.permiso_id
+        LEFT JOIN permisos_salida_globales AS p
+          ON p.id = COALESCE(f.permiso_global_id, f.permiso_id)
         WHERE f.clase_id = ?
         ORDER BY f.fecha_solicitud ASC, f.id ASC;
       `,
@@ -1118,7 +1196,7 @@ export const obtenerRegistrosSalidas = async (idClase: string) => {
           clase_id,
           alumno_id,
           alumno_nombre,
-          permiso_id,
+          COALESCE(permiso_global_id, permiso_id) AS permiso_id,
           permiso_nombre,
           fecha_salida,
           fecha_regreso,
