@@ -99,11 +99,6 @@ type PasoGeneracionQR = "tipo" | "seleccion" | "exportar";
 type FormatoExportacionQR = "pdf" | "word" | "imagen";
 type FormatoExportacionCalificaciones = "pdf" | "word" | "excel";
 
-const ANCHO_NUMERO = 55;
-const ANCHO_NOMBRE = 200;
-const ANCHO_TRABAJO = 145;
-const ANCHO_TOTAL = 120;
-
 const normalizarTexto = (texto: string) => {
   return texto
     .normalize("NFD")
@@ -593,6 +588,9 @@ export default function PantallaCalificaciones() {
   );
 
   const [busquedaAlumno, setBusquedaAlumno] = useState("");
+  const [idAlumnoSeleccionado, setIdAlumnoSeleccionado] = useState<
+    string | null
+  >(null);
   const [cargando, setCargando] = useState(true);
   const [agregandoTrabajo, setAgregandoTrabajo] = useState(false);
 
@@ -667,6 +665,7 @@ export default function PantallaCalificaciones() {
 
     const cargarDatos = async () => {
       setCargando(true);
+      setIdAlumnoSeleccionado(null);
 
       try {
         if (!idClase) {
@@ -1005,6 +1004,11 @@ export default function PantallaCalificaciones() {
     return numeros;
   }, [alumnos]);
 
+  const alumnoSeleccionado = useMemo(
+    () => alumnos.find((alumno) => alumno.id === idAlumnoSeleccionado) ?? null,
+    [alumnos, idAlumnoSeleccionado],
+  );
+
   const alumnosFiltrados = useMemo(() => {
     const texto = normalizarTexto(busquedaAlumno);
 
@@ -1246,9 +1250,14 @@ export default function PantallaCalificaciones() {
     limpiarConfiguracionTrabajo();
   };
 
-  const moverTrabajo = async (direccion: -1 | 1) => {
+  const moverTrabajo = async (
+    direccion: -1 | 1,
+    idTrabajoOpcional?: string,
+  ) => {
+    const idTrabajoMover = idTrabajoOpcional ?? trabajoConfigurando?.id;
+
     if (
-      !trabajoConfigurando ||
+      !idTrabajoMover ||
       moviendoTrabajo ||
       guardandoConfiguracion ||
       eliminandoTrabajo
@@ -1257,7 +1266,7 @@ export default function PantallaCalificaciones() {
     }
 
     const indiceActual = trabajos.findIndex(
-      (trabajo) => trabajo.id === trabajoConfigurando.id,
+      (trabajo) => trabajo.id === idTrabajoMover,
     );
     const indiceDestino = indiceActual + direccion;
 
@@ -1308,10 +1317,10 @@ export default function PantallaCalificaciones() {
       setTrabajos(trabajosConPosicion);
 
       const trabajoActualizado = trabajosConPosicion.find(
-        (trabajo) => trabajo.id === trabajoConfigurando.id,
+        (trabajo) => trabajo.id === idTrabajoMover,
       );
 
-      if (trabajoActualizado) {
+      if (trabajoActualizado && trabajoConfigurando?.id === idTrabajoMover) {
         setTrabajoConfigurando(trabajoActualizado);
       }
     } catch (error) {
@@ -1603,12 +1612,18 @@ export default function PantallaCalificaciones() {
     }
   };
 
-  const confirmarEliminarTrabajo = () => {
-    if (!trabajoConfigurando || eliminandoTrabajo || guardandoConfiguracion) {
+  const confirmarEliminarTrabajo = (
+    trabajoSolicitado?: TrabajoCalificacion,
+  ) => {
+    if (eliminandoTrabajo || guardandoConfiguracion) {
       return;
     }
 
-    const trabajo = trabajoConfigurando;
+    const trabajo = trabajoSolicitado ?? trabajoConfigurando;
+
+    if (!trabajo) {
+      return;
+    }
 
     Alert.alert(
       "Eliminar trabajo",
@@ -2335,9 +2350,6 @@ export default function PantallaCalificaciones() {
     }
   };
 
-  const anchoTabla =
-    ANCHO_NUMERO + ANCHO_NOMBRE + ANCHO_TRABAJO * trabajos.length + ANCHO_TOTAL;
-
   return (
     <>
       <Stack.Screen
@@ -2402,17 +2414,64 @@ export default function PantallaCalificaciones() {
             </Text>
           </View>
 
-          <TextInput
-            value={busquedaAlumno}
-            onChangeText={setBusquedaAlumno}
-            placeholder="Buscar alumno..."
-            placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
-            autoCapitalize="words"
-            autoCorrect={false}
-            returnKeyType="search"
-            accessibilityLabel="Buscar alumnos"
-            className="mt-5 min-h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-          />
+          {alumnoSeleccionado ? (
+            <View className="mt-4 rounded-2xl border border-blue-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+              <View className="flex-row items-center">
+                <Pressable
+                  onPress={() => setIdAlumnoSeleccionado(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Volver a la lista de alumnos"
+                  className="mr-3 min-h-10 flex-row items-center justify-center rounded-xl bg-blue-100 px-3 active:opacity-70 dark:bg-slate-800"
+                >
+                  <Text className="font-bold text-blue-700 dark:text-blue-300">
+                    ← Alumnos
+                  </Text>
+                </Pressable>
+
+                <View className="mr-3 h-11 w-11 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-950">
+                  <Text className="text-base font-bold text-blue-700 dark:text-blue-300">
+                    {numeroPorAlumno.get(alumnoSeleccionado.id) ?? "—"}
+                  </Text>
+                </View>
+
+                <View className="min-w-0 flex-1">
+                  <Text className="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400">
+                    NP {numeroPorAlumno.get(alumnoSeleccionado.id) ?? "—"}
+                  </Text>
+                  <Text
+                    numberOfLines={2}
+                    className="text-base font-bold text-black dark:text-white"
+                  >
+                    {alumnoSeleccionado.nombre}
+                  </Text>
+                </View>
+
+                <View className="ml-2 items-end">
+                  <Text className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Total
+                  </Text>
+                  <Text className="text-lg font-bold text-blue-700 dark:text-blue-300">
+                    {(
+                      totalesPorAlumno.get(alumnoSeleccionado.id) ??
+                      calificacionMinimaTotal
+                    ).toFixed(2)}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          ) : (
+            <TextInput
+              value={busquedaAlumno}
+              onChangeText={setBusquedaAlumno}
+              placeholder="Buscar alumno por NP o nombre..."
+              placeholderTextColor={modoOscuro ? "#94a3b8" : "#64748b"}
+              autoCapitalize="words"
+              autoCorrect={false}
+              returnKeyType="search"
+              accessibilityLabel="Buscar alumnos"
+              className="mt-5 min-h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          )}
 
           <View className="mt-3 items-end">
             <Pressable
@@ -2483,272 +2542,366 @@ export default function PantallaCalificaciones() {
                   calificaciones.
                 </Text>
               </View>
+            ) : alumnoSeleccionado ? (
+              <>
+                <View className="mb-3 flex-row items-center justify-between">
+                  <View className="flex-1 pr-2">
+                    <Text className="text-lg font-bold text-black dark:text-white">
+                      Trabajos y proyectos
+                    </Text>
+                    <Text className="text-xs text-slate-500 dark:text-slate-400">
+                      Cada bloque conserva la calificación de este alumno.
+                    </Text>
+                  </View>
+
+                  <Pressable
+                    onPress={abrirConfiguracionTotal}
+                    accessibilityRole="button"
+                    accessibilityLabel="Configurar calificación total y ponderaciones"
+                    className="min-h-10 items-center justify-center rounded-xl border border-blue-200 bg-white px-3 active:opacity-70 dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <Text className="text-xs font-bold text-blue-700 dark:text-blue-300">
+                      Configurar total
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {trabajos.length === 0 ? (
+                  <View className="flex-1 items-center justify-center rounded-2xl border border-dashed border-slate-300 px-5 dark:border-slate-700">
+                    <Text className="text-center text-lg font-bold text-black dark:text-white">
+                      Todavía no hay bloques
+                    </Text>
+                    <Text className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400">
+                      Agrega un trabajo o proyecto para comenzar a registrar las
+                      calificaciones de este alumno.
+                    </Text>
+                  </View>
+                ) : (
+                  <ScrollView
+                    style={{ flex: 1 }}
+                    contentContainerStyle={{ paddingBottom: 18 }}
+                    showsVerticalScrollIndicator
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {trabajos.map((trabajo, indiceTrabajo) => {
+                      const clave = crearClaveCalificacion(
+                        alumnoSeleccionado.id,
+                        trabajo.id,
+                      );
+                      const calificacionGuardada = calificaciones[clave] ?? "";
+                      const puntaje = obtenerPuntajeCalificacion(
+                        trabajo,
+                        calificacionGuardada,
+                      );
+                      const indiceUltimo = trabajos.length - 1;
+
+                      return (
+                        <View
+                          key={trabajo.id}
+                          className="mb-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <View className="flex-row items-start justify-between">
+                            <View className="min-w-0 flex-1 pr-2">
+                              <Text className="text-xs font-bold uppercase text-blue-600 dark:text-blue-400">
+                                Bloque {indiceTrabajo + 1}
+                              </Text>
+                              <Text className="mt-1 text-base font-bold text-black dark:text-white">
+                                {trabajo.nombre}
+                              </Text>
+                              <Text className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                                {obtenerDescripcionTipoEvaluacion(trabajo)}
+                              </Text>
+                            </View>
+
+                            <View className="flex-row items-center">
+                              <Pressable
+                                onPress={() =>
+                                  abrirConfiguracionTrabajo(trabajo)
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={`Editar bloque ${trabajo.nombre}`}
+                                className="min-h-9 items-center justify-center rounded-lg bg-blue-100 px-3 active:opacity-70 dark:bg-slate-800"
+                              >
+                                <Text className="text-xs font-bold text-blue-700 dark:text-blue-300">
+                                  Editar
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() =>
+                                  confirmarEliminarTrabajo(trabajo)
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={`Eliminar bloque ${trabajo.nombre}`}
+                                className="ml-2 min-h-9 items-center justify-center rounded-lg bg-red-100 px-3 active:opacity-70 dark:bg-red-950"
+                              >
+                                <Text className="text-xs font-bold text-red-700 dark:text-red-300">
+                                  Eliminar
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+
+                          <View className="mt-4 flex-row items-center">
+                            <View className="min-w-0 flex-1">
+                              <Text className="mb-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                Calificación del alumno
+                              </Text>
+
+                              {trabajo.tipo_evaluacion === "numerica" ? (
+                                <View className="flex-row items-center">
+                                  <TextInput
+                                    value={obtenerTextoEntradaNumerica(
+                                      trabajo,
+                                      calificacionGuardada,
+                                    )}
+                                    onChangeText={(texto) =>
+                                      cambiarCalificacionLocal(
+                                        alumnoSeleccionado.id,
+                                        trabajo.id,
+                                        texto,
+                                      )
+                                    }
+                                    onBlur={() =>
+                                      void guardarCalificacionNumerica(
+                                        alumnoSeleccionado,
+                                        trabajo,
+                                      )
+                                    }
+                                    placeholder={`${formatearValor(
+                                      Number(trabajo.calificacion_minima ?? 0),
+                                    )}-${formatearValor(
+                                      Number(trabajo.calificacion_maxima ?? 10),
+                                    )}`}
+                                    placeholderTextColor={
+                                      modoOscuro ? "#64748b" : "#94a3b8"
+                                    }
+                                    keyboardType="decimal-pad"
+                                    autoCorrect={false}
+                                    maxLength={12}
+                                    accessibilityLabel={`Calificación de ${alumnoSeleccionado.nombre} en ${trabajo.nombre}`}
+                                    className="min-h-12 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-center text-lg font-bold text-black dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                                  />
+                                  {celdasGuardando[clave] ? (
+                                    <ActivityIndicator
+                                      style={{ marginLeft: 8 }}
+                                      size="small"
+                                      color={modoOscuro ? "#60a5fa" : "#2563eb"}
+                                    />
+                                  ) : null}
+                                </View>
+                              ) : (
+                                <View className="flex-row items-center">
+                                  <Pressable
+                                    onPress={() =>
+                                      setSeleccionCalificacion({
+                                        alumno: alumnoSeleccionado,
+                                        trabajo,
+                                      })
+                                    }
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Capturar calificación de ${alumnoSeleccionado.nombre} en ${trabajo.nombre}`}
+                                    className="min-h-12 flex-1 items-center justify-center rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 active:opacity-70 dark:border-slate-600 dark:bg-slate-800"
+                                  >
+                                    <Text className="text-center text-base font-bold text-black dark:text-white">
+                                      {obtenerTextoCalificacion(
+                                        trabajo,
+                                        calificacionGuardada,
+                                      ) || "Tocar para calificar"}
+                                    </Text>
+                                  </Pressable>
+                                  {celdasGuardando[clave] ? (
+                                    <ActivityIndicator
+                                      style={{ marginLeft: 8 }}
+                                      size="small"
+                                      color={modoOscuro ? "#60a5fa" : "#2563eb"}
+                                    />
+                                  ) : null}
+                                </View>
+                              )}
+                            </View>
+
+                            <View className="ml-3 min-w-20 items-end">
+                              <Text className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                Valor
+                              </Text>
+                              <Text className="mt-1 text-base font-bold text-blue-700 dark:text-blue-300">
+                                {formatearValor(Number(trabajo.valor ?? 0))}%
+                              </Text>
+                              <Text className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                Puntaje
+                              </Text>
+                              <Text className="mt-1 text-sm font-bold text-black dark:text-white">
+                                {puntaje === null
+                                  ? "Pendiente"
+                                  : `${formatearValor(puntaje)} / ${formatearValor(
+                                      Number(trabajo.calificacion_maxima ?? 10),
+                                    )}`}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View className="mt-4 flex-row items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+                            <Text className="text-xs text-slate-500 dark:text-slate-400">
+                              Posición {indiceTrabajo + 1} de {trabajos.length}
+                            </Text>
+                            <View className="flex-row items-center">
+                              <Pressable
+                                onPress={() =>
+                                  void moverTrabajo(-1, trabajo.id)
+                                }
+                                disabled={
+                                  moviendoTrabajo ||
+                                  guardandoConfiguracion ||
+                                  eliminandoTrabajo ||
+                                  indiceTrabajo === 0
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={`Mover ${trabajo.nombre} a la izquierda`}
+                                className={`min-h-9 min-w-10 items-center justify-center rounded-lg bg-slate-100 px-3 dark:bg-slate-800 ${indiceTrabajo === 0 || moviendoTrabajo ? "opacity-40" : "active:opacity-70"}`}
+                              >
+                                <Text className="text-lg font-bold text-slate-700 dark:text-slate-200">
+                                  ←
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => void moverTrabajo(1, trabajo.id)}
+                                disabled={
+                                  moviendoTrabajo ||
+                                  guardandoConfiguracion ||
+                                  eliminandoTrabajo ||
+                                  indiceTrabajo === indiceUltimo
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={`Mover ${trabajo.nombre} a la derecha`}
+                                className={`ml-2 min-h-9 min-w-10 items-center justify-center rounded-lg bg-slate-100 px-3 dark:bg-slate-800 ${indiceTrabajo === indiceUltimo || moviendoTrabajo ? "opacity-40" : "active:opacity-70"}`}
+                              >
+                                <Text className="text-lg font-bold text-slate-700 dark:text-slate-200">
+                                  →
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    })}
+
+                    <View className="rounded-2xl border border-blue-200 bg-blue-50 p-4 dark:border-slate-700 dark:bg-slate-800">
+                      <View className="flex-row items-center justify-between">
+                        <View className="flex-1">
+                          <Text className="text-sm font-bold text-blue-800 dark:text-blue-200">
+                            Calificación total
+                          </Text>
+                          <Text className="mt-1 text-xs text-blue-700 dark:text-blue-300">
+                            Escala de {formatearValor(calificacionMinimaTotal)}{" "}
+                            a {formatearValor(calificacionMaximaTotal)}
+                          </Text>
+                        </View>
+                        <Text className="text-2xl font-bold text-blue-800 dark:text-blue-200">
+                          {(
+                            totalesPorAlumno.get(alumnoSeleccionado.id) ??
+                            calificacionMinimaTotal
+                          ).toFixed(2)}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={abrirConfiguracionTotal}
+                        accessibilityRole="button"
+                        className="mt-3 min-h-10 items-center justify-center rounded-xl border border-blue-300 bg-white px-3 active:opacity-70 dark:border-slate-600 dark:bg-slate-900"
+                      >
+                        <Text className="text-sm font-bold text-blue-700 dark:text-blue-300">
+                          Editar ponderaciones y escala total
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </ScrollView>
+                )}
+              </>
             ) : alumnosFiltrados.length === 0 ? (
               <View className="flex-1 items-center justify-center px-5">
                 <Text className="text-center text-lg font-bold text-black dark:text-white">
                   Sin resultados
                 </Text>
-
                 <Text className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400">
                   No se encontraron alumnos con esa búsqueda.
                 </Text>
               </View>
             ) : (
               <ScrollView
-                horizontal
-                nestedScrollEnabled
-                showsHorizontalScrollIndicator
                 style={{ flex: 1 }}
+                contentContainerStyle={{ paddingBottom: 18 }}
+                showsVerticalScrollIndicator
+                keyboardShouldPersistTaps="handled"
               >
+                <Text className="mb-3 text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  Selecciona una tarjeta para consultar y capturar sus
+                  calificaciones.
+                </Text>
                 <View
                   style={{
-                    width: anchoTabla,
-                    flex: 1,
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
                   }}
-                  className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
                 >
-                  <View className="flex-row bg-blue-50 dark:bg-slate-800">
-                    <View
-                      style={{
-                        width: ANCHO_NUMERO,
-                        minHeight: 74,
-                      }}
-                      className="items-center justify-center border-r border-slate-200 px-1 py-3 dark:border-slate-700"
-                    >
-                      <Text className="text-center text-sm font-bold text-slate-700 dark:text-slate-200">
-                        N.º
-                      </Text>
-                    </View>
+                  {alumnosFiltrados.map((alumno, indiceFiltrado) => {
+                    const numeroAlumno =
+                      numeroPorAlumno.get(alumno.id) ?? indiceFiltrado + 1;
+                    const totalAlumno =
+                      totalesPorAlumno.get(alumno.id) ??
+                      calificacionMinimaTotal;
 
-                    <View
-                      style={{
-                        width: ANCHO_NOMBRE,
-                        minHeight: 74,
-                      }}
-                      className="items-center justify-center border-r border-slate-200 px-3 py-3 dark:border-slate-700"
-                    >
-                      <Text className="text-center text-sm font-bold text-slate-700 dark:text-slate-200">
-                        Alumno
-                      </Text>
-                    </View>
-
-                    {trabajos.map((trabajo) => (
-                      <View
-                        key={trabajo.id}
-                        style={{
-                          width: ANCHO_TRABAJO,
-                          minHeight: 74,
-                        }}
-                        className="border-r border-slate-200 px-2 py-2 dark:border-slate-700"
-                      >
-                        <Pressable
-                          onPress={() => abrirConfiguracionTrabajo(trabajo)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Configurar ${trabajo.nombre}`}
-                          className="min-h-14 flex-1 items-center justify-center rounded-lg border border-blue-200 bg-white px-2 py-2 active:opacity-70 dark:border-slate-600 dark:bg-slate-900"
-                        >
-                          <Text
-                            numberOfLines={2}
-                            className="text-center text-sm font-bold text-black dark:text-white"
-                          >
-                            {trabajo.nombre}
-                          </Text>
-
-                          <Text className="mt-1 text-center text-xs font-semibold text-blue-600 dark:text-blue-400">
-                            {obtenerDescripcionTipoEvaluacion(trabajo)}
-                          </Text>
-                        </Pressable>
-                      </View>
-                    ))}
-
-                    <View
-                      style={{
-                        width: ANCHO_TOTAL,
-                        minHeight: 74,
-                      }}
-                      className="items-center justify-center px-2 py-2"
-                    >
+                    return (
                       <Pressable
-                        onPress={abrirConfiguracionTotal}
+                        key={alumno.id}
+                        onPress={() => setIdAlumnoSeleccionado(alumno.id)}
                         accessibilityRole="button"
-                        accessibilityLabel="Configurar total"
-                        className="min-h-14 w-full items-center justify-center rounded-lg border border-blue-200 bg-white px-2 py-2 active:opacity-70 dark:border-slate-600 dark:bg-slate-900"
+                        accessibilityLabel={`Abrir calificaciones del alumno ${alumno.nombre}, NP ${numeroAlumno}`}
+                        style={{
+                          width: "48.5%",
+                          minHeight: 142,
+                          marginBottom: 12,
+                          borderRadius: 16,
+                          borderWidth: 1,
+                          borderColor: modoOscuro ? "#334155" : "#dbeafe",
+                          backgroundColor: modoOscuro ? "#0f172a" : "#ffffff",
+                          padding: 13,
+                        }}
                       >
-                        <Text className="text-center text-base font-bold text-blue-700 dark:text-blue-300">
-                          Total
-                        </Text>
-                        <Text className="mt-1 text-center text-xs font-semibold text-blue-600 dark:text-blue-400">
-                          {formatearValor(calificacionMinimaTotal)}-
-                          {formatearValor(calificacionMaximaTotal)}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  <ScrollView
-                    nestedScrollEnabled
-                    showsVerticalScrollIndicator
-                    style={{ flex: 1 }}
-                  >
-                    {alumnosFiltrados.map((alumno, indiceFiltrado) => {
-                      const numeroAlumno =
-                        numeroPorAlumno.get(alumno.id) ?? indiceFiltrado + 1;
-                      const totalAlumno = totalesPorAlumno.get(alumno.id) ?? 0;
-
-                      return (
-                        <View
-                          key={alumno.id}
-                          className="flex-row border-t border-slate-200 dark:border-slate-700"
-                        >
-                          <View
-                            style={{
-                              width: ANCHO_NUMERO,
-                              minHeight: 64,
-                            }}
-                            className="items-center justify-center border-r border-slate-200 px-1 dark:border-slate-700"
-                          >
-                            <View className="h-9 w-9 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-950">
-                              <Text className="font-bold text-blue-600 dark:text-blue-400">
-                                {numeroAlumno}
-                              </Text>
-                            </View>
+                        <View className="flex-row items-center">
+                          <View className="h-10 w-10 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-950">
+                            <Text className="font-bold text-blue-700 dark:text-blue-300">
+                              {numeroAlumno}
+                            </Text>
                           </View>
-
-                          <View
-                            style={{
-                              width: ANCHO_NOMBRE,
-                              minHeight: 64,
-                            }}
-                            className="justify-center border-r border-slate-200 px-3 py-2 dark:border-slate-700"
-                          >
+                          <View className="ml-2 min-w-0 flex-1">
+                            <Text className="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400">
+                              NP {numeroAlumno}
+                            </Text>
                             <Text
-                              numberOfLines={2}
-                              className="text-sm font-medium text-black dark:text-white"
+                              numberOfLines={3}
+                              className="mt-1 text-sm font-bold text-black dark:text-white"
                             >
                               {alumno.nombre}
                             </Text>
                           </View>
-
-                          {trabajos.map((trabajo) => {
-                            const clave = crearClaveCalificacion(
-                              alumno.id,
-                              trabajo.id,
-                            );
-                            const calificacionGuardada =
-                              calificaciones[clave] ?? "";
-
-                            return (
-                              <View
-                                key={clave}
-                                style={{
-                                  width: ANCHO_TRABAJO,
-                                  minHeight: 64,
-                                }}
-                                className="items-center justify-center border-r border-slate-200 px-2 py-2 dark:border-slate-700"
-                              >
-                                {trabajo.tipo_evaluacion === "numerica" ? (
-                                  <View className="w-full flex-row items-center">
-                                    <TextInput
-                                      value={obtenerTextoEntradaNumerica(
-                                        trabajo,
-                                        calificacionGuardada,
-                                      )}
-                                      onChangeText={(texto) =>
-                                        cambiarCalificacionLocal(
-                                          alumno.id,
-                                          trabajo.id,
-                                          texto,
-                                        )
-                                      }
-                                      onBlur={() =>
-                                        void guardarCalificacionNumerica(
-                                          alumno,
-                                          trabajo,
-                                        )
-                                      }
-                                      placeholder={`${formatearValor(
-                                        Number(
-                                          trabajo.calificacion_minima ?? 0,
-                                        ),
-                                      )}-${formatearValor(
-                                        Number(
-                                          trabajo.calificacion_maxima ?? 10,
-                                        ),
-                                      )}`}
-                                      placeholderTextColor={
-                                        modoOscuro ? "#64748b" : "#94a3b8"
-                                      }
-                                      keyboardType="decimal-pad"
-                                      autoCorrect={false}
-                                      maxLength={12}
-                                      accessibilityLabel={`Calificación de ${alumno.nombre} en ${trabajo.nombre}`}
-                                      className="min-h-11 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-2 text-center text-base font-semibold text-black dark:border-slate-600 dark:bg-slate-800 dark:text-white"
-                                    />
-
-                                    {celdasGuardando[clave] ? (
-                                      <ActivityIndicator
-                                        style={{ marginLeft: 5 }}
-                                        size="small"
-                                        color={
-                                          modoOscuro ? "#60a5fa" : "#2563eb"
-                                        }
-                                      />
-                                    ) : null}
-                                  </View>
-                                ) : (
-                                  <View className="w-full flex-row items-center">
-                                    <Pressable
-                                      onPress={() =>
-                                        setSeleccionCalificacion({
-                                          alumno,
-                                          trabajo,
-                                        })
-                                      }
-                                      accessibilityRole="button"
-                                      accessibilityLabel={`Seleccionar calificación de ${alumno.nombre} en ${trabajo.nombre}`}
-                                      className="min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-2 py-2 active:opacity-70 dark:border-slate-600 dark:bg-slate-800"
-                                    >
-                                      <Text
-                                        numberOfLines={2}
-                                        className="text-center text-sm font-semibold text-black dark:text-white"
-                                      >
-                                        {obtenerTextoCalificacion(
-                                          trabajo,
-                                          calificacionGuardada,
-                                        ) || "Seleccionar"}
-                                      </Text>
-                                    </Pressable>
-
-                                    {celdasGuardando[clave] ? (
-                                      <ActivityIndicator
-                                        style={{ marginLeft: 5 }}
-                                        size="small"
-                                        color={
-                                          modoOscuro ? "#60a5fa" : "#2563eb"
-                                        }
-                                      />
-                                    ) : null}
-                                  </View>
-                                )}
-                              </View>
-                            );
-                          })}
-
-                          <View
-                            style={{
-                              width: ANCHO_TOTAL,
-                              minHeight: 64,
-                            }}
-                            className="items-center justify-center bg-blue-50 px-2 py-2 dark:bg-slate-800"
-                          >
-                            <Text className="text-center text-base font-bold text-blue-700 dark:text-blue-300">
-                              {totalAlumno.toFixed(2)}
-                            </Text>
-                          </View>
                         </View>
-                      );
-                    })}
-                  </ScrollView>
+
+                        <View className="mt-4 border-t border-slate-100 pt-2 dark:border-slate-800">
+                          <Text className="text-xs text-slate-500 dark:text-slate-400">
+                            Calificación total
+                          </Text>
+                          <Text className="mt-1 text-base font-bold text-blue-700 dark:text-blue-300">
+                            {totalAlumno.toFixed(2)} /{" "}
+                            {formatearValor(calificacionMaximaTotal)}
+                          </Text>
+                        </View>
+
+                        <Text className="mt-2 text-right text-xs font-bold text-blue-600 dark:text-blue-400">
+                          Ver trabajos →
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               </ScrollView>
             )}
