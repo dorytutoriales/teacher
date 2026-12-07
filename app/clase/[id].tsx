@@ -1,6 +1,5 @@
 import {
   faArrowLeft,
-  faClipboardCheck,
   faDoorOpen,
   faFileCircleCheck,
   faGraduationCap,
@@ -62,19 +61,6 @@ export default function PantallaClase() {
   const abrirPantallaAlumnos = () => {
     router.push({
       pathname: "/alumnos",
-      params: {
-        id: idClase,
-        nombreClase,
-        escuela,
-        grupo,
-        descripcion,
-      },
-    });
-  };
-
-  const abrirPantallaAsistencias = () => {
-    router.push({
-      pathname: "/asistencias",
       params: {
         id: idClase,
         nombreClase,
@@ -229,23 +215,6 @@ export default function PantallaClase() {
 
                 <Text className="ml-3 text-lg font-bold text-white">
                   Alumnos
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={abrirPantallaAsistencias}
-                accessibilityRole="button"
-                accessibilityLabel="Abrir asistencias"
-                className="w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-5 py-4 active:opacity-70 dark:bg-blue-500"
-              >
-                <FontAwesomeIcon
-                  icon={faClipboardCheck}
-                  size={22}
-                  color="#ffffff"
-                />
-
-                <Text className="ml-3 text-lg font-bold text-white">
-                  Asistencias
                 </Text>
               </Pressable>
 
