@@ -2744,7 +2744,7 @@ export default function PantallaCalificaciones() {
                             <Text className="text-xs text-slate-500 dark:text-slate-400">
                               Posición {indiceTrabajo + 1} de {trabajos.length}
                             </Text>
-                            <View className="flex-row items-center">
+                            <View className="flex-col items-center">
                               <Pressable
                                 onPress={() =>
                                   void moverTrabajo(-1, trabajo.id)
@@ -2756,11 +2756,11 @@ export default function PantallaCalificaciones() {
                                   indiceTrabajo === 0
                                 }
                                 accessibilityRole="button"
-                                accessibilityLabel={`Mover ${trabajo.nombre} a la izquierda`}
+                                accessibilityLabel={`Mover ${trabajo.nombre} hacia arriba`}
                                 className={`min-h-9 min-w-10 items-center justify-center rounded-lg bg-slate-100 px-3 dark:bg-slate-800 ${indiceTrabajo === 0 || moviendoTrabajo ? "opacity-40" : "active:opacity-70"}`}
                               >
                                 <Text className="text-lg font-bold text-slate-700 dark:text-slate-200">
-                                  ←
+                                  ↑
                                 </Text>
                               </Pressable>
                               <Pressable
@@ -2772,11 +2772,11 @@ export default function PantallaCalificaciones() {
                                   indiceTrabajo === indiceUltimo
                                 }
                                 accessibilityRole="button"
-                                accessibilityLabel={`Mover ${trabajo.nombre} a la derecha`}
-                                className={`ml-2 min-h-9 min-w-10 items-center justify-center rounded-lg bg-slate-100 px-3 dark:bg-slate-800 ${indiceTrabajo === indiceUltimo || moviendoTrabajo ? "opacity-40" : "active:opacity-70"}`}
+                                accessibilityLabel={`Mover ${trabajo.nombre} hacia abajo`}
+                                className={`mt-2 min-h-9 min-w-10 items-center justify-center rounded-lg bg-slate-100 px-3 dark:bg-slate-800 ${indiceTrabajo === indiceUltimo || moviendoTrabajo ? "opacity-40" : "active:opacity-70"}`}
                               >
                                 <Text className="text-lg font-bold text-slate-700 dark:text-slate-200">
-                                  →
+                                  ↓
                                 </Text>
                               </Pressable>
                             </View>
@@ -2971,7 +2971,7 @@ export default function PantallaCalificaciones() {
                     {trabajos.length}
                   </Text>
 
-                  <View style={{ flexDirection: "row" }}>
+                  <View style={{ flexDirection: "column" }}>
                     <Pressable
                       onPress={() => void moverTrabajo(-1)}
                       disabled={
@@ -2981,11 +2981,11 @@ export default function PantallaCalificaciones() {
                         indiceTrabajoConfigurando <= 0
                       }
                       accessibilityRole="button"
-                      accessibilityLabel="Mover trabajo a la izquierda"
+                      accessibilityLabel="Mover trabajo hacia arriba"
                       style={{
-                        flex: 1,
+                        width: "100%",
                         minHeight: 42,
-                        marginRight: 5,
+                        marginBottom: 5,
                         borderRadius: 9,
                         backgroundColor: modoOscuro ? "#334155" : "#dbeafe",
                         alignItems: "center",
@@ -3003,7 +3003,7 @@ export default function PantallaCalificaciones() {
                           fontWeight: "700",
                         }}
                       >
-                        ← Mover a la izquierda
+                        ↑ Mover hacia arriba
                       </Text>
                     </Pressable>
 
@@ -3017,11 +3017,11 @@ export default function PantallaCalificaciones() {
                         indiceTrabajoConfigurando >= trabajos.length - 1
                       }
                       accessibilityRole="button"
-                      accessibilityLabel="Mover trabajo a la derecha"
+                      accessibilityLabel="Mover trabajo hacia abajo"
                       style={{
-                        flex: 1,
+                        width: "100%",
                         minHeight: 42,
-                        marginLeft: 5,
+                        marginTop: 5,
                         borderRadius: 9,
                         backgroundColor: modoOscuro ? "#334155" : "#dbeafe",
                         alignItems: "center",
@@ -3040,7 +3040,7 @@ export default function PantallaCalificaciones() {
                           fontWeight: "700",
                         }}
                       >
-                        Mover a la derecha →
+                        ↓ Mover hacia abajo
                       </Text>
                     </Pressable>
                   </View>

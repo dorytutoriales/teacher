@@ -1,6 +1,7 @@
 import {
   asegurarEsquemaBaseDatos,
   ejecutarConTiempoMaximo,
+  obtenerBaseDatos,
 } from "@/lib/database";
 import * as Crypto from "expo-crypto";
 
