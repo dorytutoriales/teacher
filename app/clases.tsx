@@ -5,6 +5,7 @@ import {
   faBookOpen,
   faClipboardCheck,
   faDatabase,
+  faDoorOpen,
   faFloppyDisk,
   faMoon,
   faPen,
@@ -71,6 +72,8 @@ export default function PantallaClases() {
   const [modalVisible, setModalVisible] = useState(false);
 
   const [modalAsistenciasVisible, setModalAsistenciasVisible] = useState(false);
+
+  const [modalSalidasVisible, setModalSalidasVisible] = useState(false);
 
   const [guardando, setGuardando] = useState(false);
 
@@ -212,6 +215,35 @@ export default function PantallaClases() {
 
     router.push({
       pathname: "/asistencias",
+      params: {
+        id: item.id,
+        nombreClase: item.clase,
+        escuela: item.escuela,
+        grupo: item.grupo,
+        descripcion: item.descripcion,
+      },
+    });
+  };
+
+  // Abrir el selector de clase para consultar o registrar salidas.
+  const abrirSelectorSalidas = () => {
+    if (clases.length === 0) {
+      Alert.alert(
+        "Sin clases registradas",
+        "Agrega una clase para poder utilizar el módulo de salidas.",
+      );
+      return;
+    }
+
+    setModalSalidasVisible(true);
+  };
+
+  // Abrir Salidas con los datos de la clase seleccionada.
+  const seleccionarClaseParaSalidas = (item: Clase) => {
+    setModalSalidasVisible(false);
+
+    router.push({
+      pathname: "/salidas/[id]",
       params: {
         id: item.id,
         nombreClase: item.clase,
@@ -494,7 +526,20 @@ export default function PantallaClases() {
           </Pressable>
         </View>
 
-        {/* Acceso a las asistencias de las clases */}
+        {/* Botón Salidas */}
+        <Pressable
+          onPress={abrirSelectorSalidas}
+          accessibilityRole="button"
+          accessibilityLabel="Seleccionar clase para abrir Salidas"
+          className="mt-4 min-h-12 w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-4 py-3 active:opacity-70"
+        >
+          <FontAwesomeIcon icon={faDoorOpen} size={18} color="#ffffff" />
+          <Text className="ml-2 text-center text-sm font-bold text-white">
+            Salidas
+          </Text>
+        </Pressable>
+
+        {/* Botón Asistencias: se conserva */}
         <Pressable
           onPress={abrirSelectorAsistencias}
           accessibilityRole="button"
@@ -705,6 +750,77 @@ export default function PantallaClases() {
 
             <Pressable
               onPress={() => setModalAsistenciasVisible(false)}
+              accessibilityRole="button"
+              className="mt-2 min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 dark:border-slate-600"
+            >
+              <Text className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                Cancelar
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal para seleccionar la clase del módulo Salidas */}
+      <Modal
+        visible={modalSalidasVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalSalidasVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            paddingHorizontal: 20,
+            backgroundColor: "rgba(0,0,0,0.6)",
+          }}
+        >
+          <View
+            style={{
+              maxHeight: "80%",
+              borderRadius: 24,
+              padding: 20,
+              backgroundColor: modoOscuro ? "#0f172a" : "#ffffff",
+            }}
+          >
+            <Text className="text-xl font-bold text-slate-900 dark:text-white">
+              Selecciona una clase
+            </Text>
+
+            <Text className="mb-4 mt-2 text-sm leading-5 text-slate-500 dark:text-slate-400">
+              Elige la clase para abrir el módulo de Salidas.
+            </Text>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {clases.map((item) => (
+                <Pressable
+                  key={item.id}
+                  onPress={() => seleccionarClaseParaSalidas(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Abrir Salidas de ${item.clase}, grupo ${item.grupo}`}
+                  className="mb-3 rounded-2xl border border-blue-100 bg-blue-50 p-4 active:opacity-70 dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <Text className="text-base font-bold text-blue-700 dark:text-blue-300">
+                    {item.clase}
+                  </Text>
+
+                  <Text className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                    Grupo: {item.grupo}
+                  </Text>
+
+                  <Text className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {item.escuela}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            <Pressable
+              onPress={() => setModalSalidasVisible(false)}
               accessibilityRole="button"
               className="mt-2 min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 dark:border-slate-600"
             >
