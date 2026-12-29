@@ -11,7 +11,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 type ParametrosClase = {
@@ -97,17 +97,32 @@ export default function PantallaClase() {
     });
   };
 
+  // Abrir pantalla de exámenes.
   const abrirPantallaExamenes = () => {
-    router.push({
-      pathname: "/examenes",
-      params: {
-        id: idClase,
-        nombreClase,
-        escuela,
-        grupo,
-        descripcion,
-      },
-    });
+    if (!idClase.trim()) {
+      Alert.alert(
+        "Error",
+        "No se pudo identificar la clase. Regresa a la lista de clases y vuelve a ingresar.",
+      );
+      return;
+    }
+
+    try {
+      router.navigate({
+        pathname: "/examenes",
+        params: {
+          id: idClase,
+          nombreClase,
+          escuela,
+          grupo,
+          descripcion,
+        },
+      });
+    } catch (error) {
+      console.error("Error al abrir exámenes:", error);
+
+      Alert.alert("Error", "No fue posible abrir la pantalla de exámenes.");
+    }
   };
 
   return (
@@ -139,7 +154,7 @@ export default function PantallaClase() {
           showsVerticalScrollIndicator={false}
         >
           <View className="flex-1 px-5 pb-6 pt-2">
-            {/* Botón regresar y botón de modo claro y oscuro */}
+            {/* Botones superiores */}
 
             <View className="flex-row items-center justify-between">
               <Pressable
