@@ -97,32 +97,28 @@ export default function PantallaClase() {
     });
   };
 
-  // Abrir pantalla de exámenes.
+  // Abrir exámenes utilizando navegación directa.
   const abrirPantallaExamenes = () => {
-    if (!idClase.trim()) {
+    if (!idClase || !idClase.trim()) {
       Alert.alert(
         "Error",
-        "No se pudo identificar la clase. Regresa a la lista de clases y vuelve a ingresar.",
+        "No se pudo identificar la clase. Regresa a la lista de clases e inténtalo nuevamente.",
       );
       return;
     }
 
-    try {
-      router.navigate({
-        pathname: "/examenes",
-        params: {
-          id: idClase,
-          nombreClase,
-          escuela,
-          grupo,
-          descripcion,
-        },
-      });
-    } catch (error) {
-      console.error("Error al abrir exámenes:", error);
+    console.log("Abriendo pantalla de exámenes:", idClase);
 
-      Alert.alert("Error", "No fue posible abrir la pantalla de exámenes.");
-    }
+    router.push({
+      pathname: "/examenes",
+      params: {
+        id: idClase,
+        nombreClase,
+        escuela,
+        grupo,
+        descripcion,
+      },
+    });
   };
 
   return (
@@ -280,8 +276,10 @@ export default function PantallaClase() {
                 </Text>
               </Pressable>
 
+              {/* EXÁMENES */}
+
               <Pressable
-                onPress={abrirPantallaExamenes}
+                onPressIn={abrirPantallaExamenes}
                 accessibilityRole="button"
                 accessibilityLabel="Abrir exámenes"
                 className="w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-5 py-4 active:opacity-70 dark:bg-blue-500"
