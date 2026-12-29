@@ -97,6 +97,19 @@ export default function PantallaClase() {
     });
   };
 
+  const abrirPantallaExamenes = () => {
+    router.push({
+      pathname: "/examenes",
+      params: {
+        id: idClase,
+        nombreClase,
+        escuela,
+        grupo,
+        descripcion,
+      },
+    });
+  };
+
   return (
     <>
       <Stack.Screen
@@ -253,6 +266,7 @@ export default function PantallaClase() {
               </Pressable>
 
               <Pressable
+                onPress={abrirPantallaExamenes}
                 accessibilityRole="button"
                 accessibilityLabel="Abrir exámenes"
                 className="w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-5 py-4 active:opacity-70 dark:bg-blue-500"

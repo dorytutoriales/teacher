@@ -1,0 +1,1993 @@
+import {
+    eliminarExamen,
+    guardarExamen,
+    guardarResultadoExamen,
+    obtenerAlumnosParaExamen,
+    obtenerExamenesClase,
+    obtenerResultadosExamen,
+    type AlumnoExamen,
+    type ExamenGuardado,
+    type LetraOpcionExamen,
+    type PreguntaExamen,
+    type ResultadoExamenGuardado,
+} from "@/lib/examenes";
+import { leerHojaRespuestasOMR, type RespuestaOMR } from "@/lib/omr";
+import {
+    faArrowLeft,
+    faBolt,
+    faCamera,
+    faCheck,
+    faFilePdf,
+    faMoon,
+    faPen,
+    faPlus,
+    faSun,
+    faTrash,
+    faXmark,
+} from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import * as Crypto from "expo-crypto";
+import * as ImageManipulator from "expo-image-manipulator";
+import * as Print from "expo-print";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
+import { StatusBar } from "expo-status-bar";
+import { useColorScheme } from "nativewind";
+import QRCode from "qrcode";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    ActivityIndicator,
+    Alert,
+    KeyboardAvoidingView,
+    Modal,
+    Platform,
+    Pressable,
+    ScrollView,
+    Text,
+    TextInput,
+    View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+
+type ParametrosExamenes = {
+  id?: string | string[];
+  nombreClase?: string | string[];
+  escuela?: string | string[];
+  grupo?: string | string[];
+  descripcion?: string | string[];
+};
+
+type DetallePreguntaResultado = {
+  numero: number;
+  texto: string;
+  respuesta: RespuestaOMR;
+  correcta: LetraOpcionExamen;
+  estado: "correcta" | "incorrecta" | "sin_respuesta" | "multiple";
+};
+
+type ResultadoDetalle = {
+  alumnoNombre: string;
+  aciertos: number;
+  total: number;
+  porcentaje: number;
+  fecha: string;
+  detalles: DetallePreguntaResultado[];
+};
+
+type QRExamen = {
+  v: number;
+  e: string;
+  c: string;
+  a: string;
+};
+
+const LETRAS_OPCIONES: LetraOpcionExamen[] = ["A", "B", "C", "D"];
+
+const obtenerParametro = (
+  parametro: string | string[] | undefined,
+  valorPredeterminado: string,
+) => {
+  if (Array.isArray(parametro)) {
+    return parametro[0] ?? valorPredeterminado;
+  }
+
+  return parametro ?? valorPredeterminado;
+};
+
+const crearPreguntaVacia = (): PreguntaExamen => ({
+  id: Crypto.randomUUID(),
+  texto: "",
+  opciones: LETRAS_OPCIONES.map((letra) => ({ letra, texto: "" })),
+  respuestaCorrecta: "A",
+});
+
+const leerPreguntasExamen = (examen: ExamenGuardado): PreguntaExamen[] => {
+  try {
+    const contenido = JSON.parse(examen.preguntas_json) as unknown;
+
+    if (!Array.isArray(contenido)) {
+      return [];
+    }
+
+    return contenido.map((elemento, indice) => {
+      const pregunta = elemento as Partial<PreguntaExamen>;
+      const opcionesOriginales = Array.isArray(pregunta.opciones)
+        ? (pregunta.opciones as PreguntaExamen["opciones"])
+        : [];
+
+      const opciones = LETRAS_OPCIONES.map((letra) => {
+        const opcion = opcionesOriginales.find(
+          (elementoOpcion) => elementoOpcion?.letra === letra,
+        );
+
+        return {
+          letra,
+          texto: String(opcion?.texto ?? ""),
+        };
+      });
+
+      const respuestaCorrecta = LETRAS_OPCIONES.includes(
+        pregunta.respuestaCorrecta as LetraOpcionExamen,
+      )
+        ? (pregunta.respuestaCorrecta as LetraOpcionExamen)
+        : "A";
+
+      return {
+        id: String(pregunta.id ?? `pregunta-${indice + 1}`),
+        texto: String(pregunta.texto ?? ""),
+        opciones,
+        respuestaCorrecta,
+      };
+    });
+  } catch (error) {
+    console.error("No fue posible leer las preguntas del examen:", error);
+    return [];
+  }
+};
+
+const escaparHTML = (valor: string) => {
+  return valor
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+};
+
+const crearSvgQR = (valor: string) => {
+  const codigo = QRCode.create(valor, {
+    errorCorrectionLevel: "M",
+  });
+
+  const tamano = codigo.modules.size;
+  const datos = codigo.modules.data;
+  let ruta = "";
+
+  for (let fila = 0; fila < tamano; fila += 1) {
+    for (let columna = 0; columna < tamano; columna += 1) {
+      if (datos[fila * tamano + columna]) {
+        ruta += `M${columna + 4} ${fila + 4}h1v1h-1z`;
+      }
+    }
+  }
+
+  const tamanoVista = tamano + 8;
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" ` +
+    `viewBox="0 0 ${tamanoVista} ${tamanoVista}" ` +
+    `width="40mm" height="40mm">` +
+    `<rect x="0" y="0" width="${tamanoVista}" ` +
+    `height="${tamanoVista}" fill="#ffffff"/>` +
+    `<path d="${ruta}" fill="#000000"/>` +
+    `</svg>`
+  );
+};
+
+const crearHTMLExamenPDF = (
+  examen: ExamenGuardado,
+  alumnos: AlumnoExamen[],
+  nombreClase: string,
+  escuela: string,
+  grupo: string,
+  idClase: string,
+) => {
+  const preguntas = leerPreguntasExamen(examen);
+
+  const preguntasHTML = preguntas
+    .map((pregunta, indice) => {
+      const opcionesHTML = pregunta.opciones
+        .map(
+          (opcion) =>
+            `<div class="opcion"><strong>${opcion.letra})</strong> ` +
+            `${escaparHTML(opcion.texto)}</div>`,
+        )
+        .join("");
+
+      return (
+        '<article class="pregunta">' +
+        `<div class="enunciado">${indice + 1}. ${escaparHTML(pregunta.texto)}</div>` +
+        `<div class="opciones">${opcionesHTML}</div>` +
+        "</article>"
+      );
+    })
+    .join("");
+
+  const copiasHTML = alumnos
+    .map((alumno, indiceAlumno) => {
+      const contenidoQR: QRExamen = {
+        v: 1,
+        e: examen.id,
+        c: idClase,
+        a: alumno.id,
+      };
+
+      const qr = crearSvgQR(JSON.stringify(contenidoQR));
+
+      const centrosColumnaIzquierda = [35, 47, 59, 71];
+      const centrosColumnaDerecha = [128, 140, 152, 164];
+
+      const etiquetasOpciones = [
+        ...centrosColumnaIzquierda.map(
+          (centro, indice) =>
+            `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
+        ),
+        ...(preguntas.length > 25
+          ? centrosColumnaDerecha.map(
+              (centro, indice) =>
+                `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
+            )
+          : []),
+      ].join("");
+
+      const circulos = preguntas
+        .map((_, indicePregunta) => {
+          const columna = indicePregunta < 25 ? 0 : 1;
+          const fila = indicePregunta % 25;
+          const centroY = 87 + fila * 6.5;
+          const centros =
+            columna === 0 ? centrosColumnaIzquierda : centrosColumnaDerecha;
+          const posicionNumero = columna === 0 ? 18 : 111;
+
+          const numero =
+            `<div class="numero-pregunta" ` +
+            `style="left:${posicionNumero}mm;top:${centroY - 2.2}mm;">` +
+            `${indicePregunta + 1}.</div>`;
+
+          const opciones = centros
+            .map(
+              (centroX) =>
+                `<div class="burbuja" ` +
+                `style="left:${centroX - 2.5}mm;top:${centroY - 2.5}mm;"></div>`,
+            )
+            .join("");
+
+          return numero + opciones;
+        })
+        .join("");
+
+      return (
+        `<section class="examen-copia ${indiceAlumno === 0 ? "primera" : ""}">` +
+        '<div class="encabezado-examen">' +
+        "<h1>Dory Teacher</h1>" +
+        `<h2>${escaparHTML(examen.titulo)}</h2>` +
+        `<p><strong>Asignatura:</strong> ${escaparHTML(nombreClase)}</p>` +
+        `<p><strong>Escuela:</strong> ${escaparHTML(escuela)} &nbsp; ` +
+        `<strong>Grupo:</strong> ${escaparHTML(grupo)}</p>` +
+        `<p><strong>Alumno:</strong> ${escaparHTML(alumno.nombre)}</p>` +
+        (examen.instrucciones
+          ? `<div class="instrucciones"><strong>Instrucciones:</strong> ${escaparHTML(examen.instrucciones)}</div>`
+          : "") +
+        "</div>" +
+        `<div class="lista-preguntas">${preguntasHTML}</div>` +
+        '<div class="nota-examen">Revisa tus respuestas antes de entregar el examen.</div>' +
+        "</section>" +
+        '<section class="hoja-respuestas">' +
+        '<div class="marcador superior-izquierdo"></div>' +
+        '<div class="marcador superior-derecho"></div>' +
+        '<div class="marcador inferior-izquierdo"></div>' +
+        '<div class="marcador inferior-derecho"></div>' +
+        '<div class="titulo-hoja">HOJA DE RESPUESTAS</div>' +
+        `<div class="datos-hoja">${escaparHTML(nombreClase)}<br/>` +
+        `${escaparHTML(escuela)} · Grupo ${escaparHTML(grupo)}</div>` +
+        `<div class="alumno-hoja">Alumno: ${escaparHTML(alumno.nombre)}</div>` +
+        `<div class="codigo-qr">${qr}</div>` +
+        '<div class="texto-qr">Código de identificación</div>' +
+        '<div class="instruccion-hoja">Rellena completamente un solo círculo por pregunta. Usa lápiz o tinta oscura.</div>' +
+        etiquetasOpciones +
+        circulos +
+        '<div class="pie-hoja">No dobles la hoja. Mantén visibles los cuatro cuadros negros de las esquinas.</div>' +
+        "</section>"
+      );
+    })
+    .join("");
+
+  return (
+    '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/>' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1.0"/>' +
+    `<title>${escaparHTML(examen.titulo)}</title>` +
+    "<style>" +
+    "@page{size:210mm 297mm;margin:0;}" +
+    "*{box-sizing:border-box;}" +
+    "html,body{margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;color:#111827;}" +
+    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;page-break-before:always;break-before:page;position:relative;}" +
+    ".examen-copia.primera{page-break-before:auto;break-before:auto;}" +
+    ".encabezado-examen{border-bottom:2px solid #2563eb;padding-bottom:8mm;margin-bottom:7mm;}" +
+    ".encabezado-examen h1{font-size:23pt;color:#2563eb;text-align:center;margin:0 0 3mm;font-weight:800;}" +
+    ".encabezado-examen h2{font-size:18pt;text-align:center;margin:0 0 5mm;}" +
+    ".encabezado-examen p{font-size:10.5pt;margin:2mm 0;}" +
+    ".instrucciones{font-size:10pt;line-height:1.45;margin-top:4mm;padding:3mm;background:#eff6ff;border-radius:2mm;}" +
+    ".pregunta{page-break-inside:avoid;break-inside:avoid;margin:0 0 6mm;}" +
+    ".enunciado{font-size:11pt;font-weight:700;line-height:1.45;margin-bottom:2mm;}" +
+    ".opciones{display:grid;grid-template-columns:1fr 1fr;gap:2mm 8mm;padding-left:5mm;}" +
+    ".opcion{font-size:10.5pt;line-height:1.4;}" +
+    ".nota-examen{font-size:9pt;color:#475569;margin-top:7mm;border-top:1px solid #cbd5e1;padding-top:3mm;}" +
+    ".hoja-respuestas{width:210mm;height:297mm;position:relative;overflow:hidden;page-break-before:always;break-before:page;background:#fff;}" +
+    ".marcador{position:absolute;width:8mm;height:8mm;background:#000;}" +
+    ".superior-izquierdo{left:8mm;top:8mm;}" +
+    ".superior-derecho{left:194mm;top:8mm;}" +
+    ".inferior-izquierdo{left:8mm;top:281mm;}" +
+    ".inferior-derecho{left:194mm;top:281mm;}" +
+    ".titulo-hoja{position:absolute;left:18mm;top:25mm;font-size:15pt;font-weight:800;color:#111827;}" +
+    ".datos-hoja{position:absolute;left:18mm;top:39mm;width:64mm;font-size:9pt;line-height:1.5;color:#334155;}" +
+    ".alumno-hoja{position:absolute;left:18mm;top:57mm;width:65mm;font-size:10pt;font-weight:700;}" +
+    ".codigo-qr{position:absolute;left:86mm;top:25mm;width:40mm;height:40mm;}" +
+    ".codigo-qr svg{display:block;width:40mm;height:40mm;}" +
+    ".texto-qr{position:absolute;left:84mm;top:66mm;width:44mm;text-align:center;font-size:7pt;color:#475569;}" +
+    ".instruccion-hoja{position:absolute;left:18mm;top:74mm;width:175mm;font-size:8.5pt;color:#334155;}" +
+    ".letra{position:absolute;top:80mm;width:5mm;text-align:center;font-size:8pt;font-weight:700;}" +
+    ".numero-pregunta{position:absolute;width:12mm;height:5mm;font-size:8pt;font-weight:700;text-align:right;padding-right:2mm;line-height:5mm;}" +
+    ".burbuja{position:absolute;width:5mm;height:5mm;border:0.45mm solid #111;border-radius:50%;background:#fff;}" +
+    ".pie-hoja{position:absolute;left:18mm;top:258mm;width:175mm;font-size:7.5pt;color:#475569;text-align:center;}" +
+    "</style></head><body>" +
+    copiasHTML +
+    "</body></html>"
+  );
+};
+
+const crearDetalleResultado = (
+  alumnoNombre: string,
+  preguntas: PreguntaExamen[],
+  respuestas: RespuestaOMR[],
+  fecha: string,
+): ResultadoDetalle => {
+  const detalles: DetallePreguntaResultado[] = preguntas.map(
+    (pregunta, indice) => {
+      const respuesta = respuestas[indice] ?? null;
+      let estado: DetallePreguntaResultado["estado"];
+
+      if (respuesta === "MULTIPLE") {
+        estado = "multiple";
+      } else if (respuesta === null) {
+        estado = "sin_respuesta";
+      } else if (respuesta === pregunta.respuestaCorrecta) {
+        estado = "correcta";
+      } else {
+        estado = "incorrecta";
+      }
+
+      return {
+        numero: indice + 1,
+        texto: pregunta.texto,
+        respuesta,
+        correcta: pregunta.respuestaCorrecta,
+        estado,
+      };
+    },
+  );
+
+  const aciertos = detalles.filter(
+    (detalle) => detalle.estado === "correcta",
+  ).length;
+  const total = preguntas.length;
+
+  return {
+    alumnoNombre,
+    aciertos,
+    total,
+    porcentaje: total > 0 ? Math.round((aciertos / total) * 100) : 0,
+    fecha,
+    detalles,
+  };
+};
+
+const formatearFecha = (fecha: string) => {
+  const valor = new Date(fecha);
+
+  if (Number.isNaN(valor.getTime())) {
+    return fecha;
+  }
+
+  return valor.toLocaleString("es-MX", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+};
+
+export default function PantallaExamenes() {
+  const router = useRouter();
+  const parametros = useLocalSearchParams<ParametrosExamenes>();
+  const { colorScheme, toggleColorScheme } = useColorScheme();
+  const modoOscuro = colorScheme === "dark";
+  const [permisoCamara, solicitarPermisoCamara] = useCameraPermissions();
+  const cameraRef = useRef<CameraView | null>(null);
+
+  const idClase = obtenerParametro(parametros.id, "");
+  const nombreClase = obtenerParametro(parametros.nombreClase, "Clase");
+  const escuela = obtenerParametro(
+    parametros.escuela,
+    "Escuela no especificada",
+  );
+  const grupo = obtenerParametro(parametros.grupo, "Grupo no especificado");
+  const descripcion = obtenerParametro(
+    parametros.descripcion,
+    "Sin descripción",
+  );
+
+  const [examenes, setExamenes] = useState<ExamenGuardado[]>([]);
+  const [alumnos, setAlumnos] = useState<AlumnoExamen[]>([]);
+  const [cargando, setCargando] = useState(true);
+
+  const [modalEditorVisible, setModalEditorVisible] = useState(false);
+  const [examenEditando, setExamenEditando] = useState<ExamenGuardado | null>(
+    null,
+  );
+  const [titulo, setTitulo] = useState("");
+  const [instrucciones, setInstrucciones] = useState("");
+  const [preguntas, setPreguntas] = useState<PreguntaExamen[]>([]);
+  const [guardando, setGuardando] = useState(false);
+  const [exportandoId, setExportandoId] = useState<string | null>(null);
+
+  const [modalEscanerVisible, setModalEscanerVisible] = useState(false);
+  const [examenEscaneando, setExamenEscaneando] =
+    useState<ExamenGuardado | null>(null);
+  const [qrProcesado, setQrProcesado] = useState(false);
+  const [qrError, setQrError] = useState("");
+  const [alumnoSeleccionadoId, setAlumnoSeleccionadoId] = useState("");
+  const [selectorAlumnoVisible, setSelectorAlumnoVisible] = useState(false);
+  const [linterna, setLinterna] = useState(false);
+  const [camaraLista, setCamaraLista] = useState(false);
+  const [procesando, setProcesando] = useState(false);
+
+  const [modalHistorialVisible, setModalHistorialVisible] = useState(false);
+  const [examenHistorial, setExamenHistorial] = useState<ExamenGuardado | null>(
+    null,
+  );
+  const [resultados, setResultados] = useState<ResultadoExamenGuardado[]>([]);
+  const [cargandoResultados, setCargandoResultados] = useState(false);
+
+  const [modalDetalleVisible, setModalDetalleVisible] = useState(false);
+  const [resultadoDetalle, setResultadoDetalle] =
+    useState<ResultadoDetalle | null>(null);
+
+  const alumnoSeleccionado = useMemo(
+    () => alumnos.find((alumno) => alumno.id === alumnoSeleccionadoId) ?? null,
+    [alumnos, alumnoSeleccionadoId],
+  );
+
+  const preguntasEscaneando = useMemo(
+    () => (examenEscaneando ? leerPreguntasExamen(examenEscaneando) : []),
+    [examenEscaneando],
+  );
+
+  const cargarDatos = useCallback(async () => {
+    if (!idClase) {
+      setExamenes([]);
+      setAlumnos([]);
+      setCargando(false);
+      return;
+    }
+
+    setCargando(true);
+
+    try {
+      const [examenesGuardados, alumnosGuardados] = await Promise.all([
+        obtenerExamenesClase(idClase),
+        obtenerAlumnosParaExamen(idClase),
+      ]);
+
+      setExamenes(examenesGuardados);
+      setAlumnos(alumnosGuardados);
+    } catch (error) {
+      console.error("Error al cargar los exámenes:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error
+          ? error.message
+          : "No fue posible cargar los exámenes de esta clase.",
+      );
+    } finally {
+      setCargando(false);
+    }
+  }, [idClase]);
+
+  useEffect(() => {
+    void cargarDatos();
+  }, [cargarDatos]);
+
+  const abrirNuevoExamen = () => {
+    setExamenEditando(null);
+    setTitulo("");
+    setInstrucciones("");
+    setPreguntas([crearPreguntaVacia()]);
+    setModalEditorVisible(true);
+  };
+
+  const abrirEditarExamen = (examen: ExamenGuardado) => {
+    setExamenEditando(examen);
+    setTitulo(examen.titulo);
+    setInstrucciones(examen.instrucciones);
+    setPreguntas(leerPreguntasExamen(examen));
+    setModalEditorVisible(true);
+  };
+
+  const actualizarTextoPregunta = (idPregunta: string, texto: string) => {
+    setPreguntas((actuales) =>
+      actuales.map((pregunta) =>
+        pregunta.id === idPregunta ? { ...pregunta, texto } : pregunta,
+      ),
+    );
+  };
+
+  const actualizarTextoOpcion = (
+    idPregunta: string,
+    letra: LetraOpcionExamen,
+    texto: string,
+  ) => {
+    setPreguntas((actuales) =>
+      actuales.map((pregunta) =>
+        pregunta.id === idPregunta
+          ? {
+              ...pregunta,
+              opciones: pregunta.opciones.map((opcion) =>
+                opcion.letra === letra ? { ...opcion, texto } : opcion,
+              ),
+            }
+          : pregunta,
+      ),
+    );
+  };
+
+  const seleccionarRespuestaCorrecta = (
+    idPregunta: string,
+    letra: LetraOpcionExamen,
+  ) => {
+    setPreguntas((actuales) =>
+      actuales.map((pregunta) =>
+        pregunta.id === idPregunta
+          ? { ...pregunta, respuestaCorrecta: letra }
+          : pregunta,
+      ),
+    );
+  };
+
+  const agregarPregunta = () => {
+    if (preguntas.length >= 50) {
+      Alert.alert(
+        "Límite de preguntas",
+        "Cada hoja de respuestas admite hasta 50 preguntas para su lectura automática.",
+      );
+      return;
+    }
+
+    setPreguntas((actuales) => [...actuales, crearPreguntaVacia()]);
+  };
+
+  const eliminarPregunta = (idPregunta: string) => {
+    Alert.alert("Eliminar pregunta", "¿Deseas eliminar esta pregunta?", [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Eliminar",
+        style: "destructive",
+        onPress: () =>
+          setPreguntas((actuales) =>
+            actuales.filter((pregunta) => pregunta.id !== idPregunta),
+          ),
+      },
+    ]);
+  };
+
+  const guardarExamenActual = async () => {
+    const tituloLimpio = titulo.trim();
+
+    if (!tituloLimpio) {
+      Alert.alert("Falta el título", "Escribe el nombre del examen.");
+      return;
+    }
+
+    if (preguntas.length === 0) {
+      Alert.alert(
+        "Faltan preguntas",
+        "Agrega al menos una pregunta para guardar el examen.",
+      );
+      return;
+    }
+
+    if (preguntas.length > 50) {
+      Alert.alert(
+        "Demasiadas preguntas",
+        "El examen admite un máximo de 50 preguntas para poder escanear la hoja.",
+      );
+      return;
+    }
+
+    for (let indice = 0; indice < preguntas.length; indice += 1) {
+      const pregunta = preguntas[indice];
+
+      if (!pregunta.texto.trim()) {
+        Alert.alert(
+          "Pregunta incompleta",
+          `Escribe el enunciado de la pregunta ${indice + 1}.`,
+        );
+        return;
+      }
+
+      const opcionIncompleta = pregunta.opciones.find(
+        (opcion) => !opcion.texto.trim(),
+      );
+
+      if (opcionIncompleta) {
+        Alert.alert(
+          "Inciso incompleto",
+          `Completa el inciso ${opcionIncompleta.letra} de la pregunta ${indice + 1}.`,
+        );
+        return;
+      }
+    }
+
+    if (!idClase) {
+      Alert.alert("Clase no identificada", "Regresa a la pantalla de clases.");
+      return;
+    }
+
+    setGuardando(true);
+
+    try {
+      const ahora = new Date().toISOString();
+
+      await guardarExamen({
+        id: examenEditando?.id ?? Crypto.randomUUID(),
+        clase: idClase,
+        titulo: tituloLimpio,
+        instrucciones: instrucciones.trim(),
+        preguntas_json: JSON.stringify(preguntas),
+        fecha_creacion: examenEditando?.fecha_creacion ?? ahora,
+        fecha_actualizacion: ahora,
+      });
+
+      setModalEditorVisible(false);
+      setExamenEditando(null);
+      await cargarDatos();
+    } catch (error) {
+      console.error("Error al guardar el examen:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error
+          ? error.message
+          : "No fue posible guardar el examen.",
+      );
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const confirmarEliminarExamen = (examen: ExamenGuardado) => {
+    Alert.alert(
+      "Eliminar examen",
+      `¿Deseas eliminar "${examen.titulo}"? También se eliminarán los resultados guardados de este examen.`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              try {
+                await eliminarExamen(examen.id);
+                await cargarDatos();
+              } catch (error) {
+                console.error("Error al eliminar el examen:", error);
+                Alert.alert("Error", "No fue posible eliminar el examen.");
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const exportarExamenPDF = async (examen: ExamenGuardado) => {
+    if (exportandoId) {
+      return;
+    }
+
+    if (alumnos.length === 0) {
+      Alert.alert(
+        "No hay alumnos",
+        "Agrega alumnos a esta clase antes de generar el PDF personalizado. Cada hoja de respuestas tendrá un código QR para identificar al alumno.",
+      );
+      return;
+    }
+
+    const preguntasDelExamen = leerPreguntasExamen(examen);
+
+    if (preguntasDelExamen.length === 0) {
+      Alert.alert("Examen vacío", "Este examen no contiene preguntas.");
+      return;
+    }
+
+    if (preguntasDelExamen.length > 50) {
+      Alert.alert(
+        "Demasiadas preguntas",
+        "La hoja de respuestas automática admite un máximo de 50 preguntas.",
+      );
+      return;
+    }
+
+    setExportandoId(examen.id);
+
+    try {
+      const disponible = await Sharing.isAvailableAsync();
+
+      if (!disponible) {
+        throw new Error(
+          "La opción para compartir archivos no está disponible.",
+        );
+      }
+
+      const html = crearHTMLExamenPDF(
+        examen,
+        alumnos,
+        nombreClase,
+        escuela,
+        grupo,
+        idClase,
+      );
+
+      const archivo = await Print.printToFileAsync({
+        html,
+        width: 595,
+        height: 842,
+        margins: {
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+        },
+      });
+
+      await Sharing.shareAsync(archivo.uri, {
+        mimeType: "application/pdf",
+        dialogTitle: `Examen ${examen.titulo}`,
+      });
+    } catch (error) {
+      console.error("Error al exportar el examen:", error);
+      Alert.alert(
+        "Error de exportación",
+        error instanceof Error
+          ? error.message
+          : "No fue posible generar el PDF del examen.",
+      );
+    } finally {
+      setExportandoId(null);
+    }
+  };
+
+  const abrirEscaner = async (examen: ExamenGuardado) => {
+    const totalPreguntas = leerPreguntasExamen(examen).length;
+
+    if (totalPreguntas < 1 || totalPreguntas > 50) {
+      Alert.alert(
+        "No se puede escanear",
+        "El examen debe contener entre 1 y 50 preguntas.",
+      );
+      return;
+    }
+
+    if (alumnos.length === 0) {
+      Alert.alert(
+        "No hay alumnos",
+        "Agrega alumnos a esta clase antes de revisar exámenes.",
+      );
+      return;
+    }
+
+    if (!permisoCamara?.granted) {
+      const permisoSolicitado = await solicitarPermisoCamara();
+
+      if (!permisoSolicitado.granted) {
+        Alert.alert(
+          "Permiso de cámara",
+          "DoryTeacher necesita permiso para usar la cámara y revisar la hoja de respuestas.",
+        );
+        return;
+      }
+    }
+
+    setExamenEscaneando(examen);
+    setQrProcesado(false);
+    setQrError("");
+    setAlumnoSeleccionadoId("");
+    setSelectorAlumnoVisible(false);
+    setLinterna(false);
+    setCamaraLista(false);
+    setModalEscanerVisible(true);
+  };
+
+  const cerrarEscaner = () => {
+    if (procesando) {
+      return;
+    }
+
+    setModalEscanerVisible(false);
+    setExamenEscaneando(null);
+    setQrProcesado(false);
+    setQrError("");
+    setAlumnoSeleccionadoId("");
+    setSelectorAlumnoVisible(false);
+    setCamaraLista(false);
+  };
+
+  const manejarCodigoQR = ({ data }: { data: string }) => {
+    if (qrProcesado || !examenEscaneando) {
+      return;
+    }
+
+    setQrProcesado(true);
+
+    try {
+      const contenido = JSON.parse(data) as Partial<QRExamen>;
+
+      if (
+        contenido.v !== 1 ||
+        contenido.e !== examenEscaneando.id ||
+        contenido.c !== idClase ||
+        typeof contenido.a !== "string"
+      ) {
+        throw new Error(
+          "Este código QR no pertenece al examen o a la clase seleccionada.",
+        );
+      }
+
+      const alumno = alumnos.find((elemento) => elemento.id === contenido.a);
+
+      if (!alumno) {
+        throw new Error(
+          "El alumno del código QR ya no está registrado en esta clase.",
+        );
+      }
+
+      setAlumnoSeleccionadoId(alumno.id);
+      setQrError("");
+    } catch (error) {
+      setQrError(
+        error instanceof Error
+          ? error.message
+          : "No fue posible identificar el código QR.",
+      );
+    }
+  };
+
+  const seleccionarAlumnoManual = (idAlumno: string) => {
+    setAlumnoSeleccionadoId(idAlumno);
+    setSelectorAlumnoVisible(false);
+    setQrProcesado(true);
+    setQrError("");
+  };
+
+  const capturarYCalificar = async () => {
+    if (!examenEscaneando) {
+      return;
+    }
+
+    if (!alumnoSeleccionadoId) {
+      Alert.alert(
+        "Identifica al alumno",
+        "Escanea el código QR de la hoja o selecciona al alumno manualmente.",
+      );
+      return;
+    }
+
+    if (!camaraLista || !cameraRef.current) {
+      Alert.alert("Cámara no lista", "Espera a que la cámara esté preparada.");
+      return;
+    }
+
+    const alumno = alumnos.find(
+      (elemento) => elemento.id === alumnoSeleccionadoId,
+    );
+
+    if (!alumno) {
+      Alert.alert("Alumno no encontrado", "Selecciona nuevamente al alumno.");
+      return;
+    }
+
+    if (preguntasEscaneando.length === 0) {
+      Alert.alert(
+        "Examen vacío",
+        "Este examen no tiene preguntas para revisar.",
+      );
+      return;
+    }
+
+    setProcesando(true);
+
+    try {
+      const fotografia = await cameraRef.current.takePictureAsync({
+        quality: 0.95,
+      });
+
+      if (!fotografia?.uri) {
+        throw new Error("No fue posible capturar la fotografía de la hoja.");
+      }
+
+      const imagenReducida = await ImageManipulator.manipulateAsync(
+        fotografia.uri,
+        [{ resize: { width: 1200 } }],
+        {
+          compress: 0.95,
+          format: ImageManipulator.SaveFormat.JPEG,
+          base64: true,
+        },
+      );
+
+      if (!imagenReducida.base64) {
+        throw new Error("No fue posible preparar la imagen para su lectura.");
+      }
+
+      // Permite que el indicador de procesamiento se pinte antes de leer los píxeles.
+      await new Promise<void>((resolver) => setTimeout(resolver, 80));
+
+      const respuestas = leerHojaRespuestasOMR(
+        imagenReducida.base64,
+        preguntasEscaneando.length,
+      );
+
+      const aciertos = respuestas.reduce(
+        (total, respuesta, indice) =>
+          total +
+          (respuesta === preguntasEscaneando[indice].respuestaCorrecta ? 1 : 0),
+        0,
+      );
+
+      const fecha = new Date().toISOString();
+
+      await guardarResultadoExamen({
+        id: Crypto.randomUUID(),
+        examen: examenEscaneando.id,
+        clase: idClase,
+        alumno: alumno.id,
+        respuestas_json: JSON.stringify(respuestas),
+        preguntas_json: JSON.stringify(preguntasEscaneando),
+        aciertos,
+        total_preguntas: preguntasEscaneando.length,
+        fecha,
+      });
+
+      setResultadoDetalle(
+        crearDetalleResultado(
+          alumno.nombre,
+          preguntasEscaneando,
+          respuestas,
+          fecha,
+        ),
+      );
+
+      setModalEscanerVisible(false);
+      setTimeout(() => setModalDetalleVisible(true), 250);
+    } catch (error) {
+      console.error("Error al leer la hoja de respuestas:", error);
+      Alert.alert(
+        "No fue posible revisar el examen",
+        error instanceof Error
+          ? error.message
+          : "Vuelve a colocar la hoja completa frente a la cámara y escanéala nuevamente.",
+      );
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  const abrirHistorialResultados = async (examen: ExamenGuardado) => {
+    setExamenHistorial(examen);
+    setResultados([]);
+    setCargandoResultados(true);
+    setModalHistorialVisible(true);
+
+    try {
+      const guardados = await obtenerResultadosExamen(examen.id);
+      setResultados(guardados);
+    } catch (error) {
+      console.error("Error al cargar resultados:", error);
+      Alert.alert("Error", "No fue posible cargar los resultados del examen.");
+    } finally {
+      setCargandoResultados(false);
+    }
+  };
+
+  const verResultadoGuardado = (resultado: ResultadoExamenGuardado) => {
+    if (!examenHistorial) {
+      return;
+    }
+
+    let respuestas: RespuestaOMR[] = [];
+
+    try {
+      const contenido = JSON.parse(resultado.respuestas_json) as unknown;
+      if (Array.isArray(contenido)) {
+        respuestas = contenido as RespuestaOMR[];
+      }
+    } catch (error) {
+      console.error("Error al leer las respuestas guardadas:", error);
+    }
+
+    let preguntasGuardadas = leerPreguntasExamen(examenHistorial);
+
+    try {
+      const preguntasDeLaRevision = JSON.parse(
+        resultado.preguntas_json || "[]",
+      ) as unknown;
+
+      if (
+        Array.isArray(preguntasDeLaRevision) &&
+        preguntasDeLaRevision.length > 0
+      ) {
+        preguntasGuardadas = preguntasDeLaRevision as PreguntaExamen[];
+      }
+    } catch (error) {
+      console.error(
+        "No fue posible leer la copia de preguntas del resultado:",
+        error,
+      );
+    }
+
+    setResultadoDetalle(
+      crearDetalleResultado(
+        resultado.alumno_nombre,
+        preguntasGuardadas,
+        respuestas,
+        resultado.fecha,
+      ),
+    );
+
+    setModalHistorialVisible(false);
+    setTimeout(() => setModalDetalleVisible(true), 250);
+  };
+
+  const cerrarEditor = () => {
+    if (guardando) {
+      return;
+    }
+
+    setModalEditorVisible(false);
+    setExamenEditando(null);
+  };
+
+  const colorFondo = modoOscuro ? "#020617" : "#f8fafc";
+  const colorSecundario = modoOscuro ? "#cbd5e1" : "#64748b";
+
+  return (
+    <>
+      <Stack.Screen options={{ headerShown: false }} />
+
+      <SafeAreaView
+        edges={["top", "left", "right", "bottom"]}
+        style={{ flex: 1, backgroundColor: colorFondo }}
+      >
+        <StatusBar
+          style={modoOscuro ? "light" : "dark"}
+          backgroundColor={colorFondo}
+          translucent={false}
+        />
+
+        <ScrollView
+          className="flex-1"
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: 30 }}
+        >
+          <View className="flex-1 px-5 pt-2">
+            <View className="flex-row items-center justify-between">
+              <Pressable
+                onPress={() => router.back()}
+                accessibilityRole="button"
+                accessibilityLabel="Regresar a la clase"
+                className="h-11 w-11 items-center justify-center rounded-full bg-blue-100 active:opacity-70 dark:bg-slate-800"
+              >
+                <FontAwesomeIcon
+                  icon={faArrowLeft}
+                  size={20}
+                  color={modoOscuro ? "#60a5fa" : "#2563eb"}
+                />
+              </Pressable>
+
+              <Pressable
+                onPress={toggleColorScheme}
+                accessibilityRole="button"
+                accessibilityLabel="Cambiar modo de color"
+                className="h-11 w-11 items-center justify-center rounded-full bg-blue-100 active:opacity-70 dark:bg-slate-800"
+              >
+                <FontAwesomeIcon
+                  icon={modoOscuro ? faSun : faMoon}
+                  size={20}
+                  color={modoOscuro ? "#facc15" : "#2563eb"}
+                />
+              </Pressable>
+            </View>
+
+            <View className="mt-4 items-center">
+              <Text className="text-center text-3xl font-bold text-blue-600 dark:text-blue-400">
+                Dory Teacher
+              </Text>
+              <Text className="mt-2 text-center text-xl font-bold text-black dark:text-white">
+                {nombreClase}
+              </Text>
+              <Text className="mt-1 text-center text-base font-semibold text-slate-600 dark:text-slate-300">
+                Exámenes
+              </Text>
+            </View>
+
+            <View className="mt-5 rounded-2xl border border-blue-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
+              <Text className="text-xs font-bold uppercase text-blue-600 dark:text-blue-400">
+                Escuela
+              </Text>
+              <Text className="mt-1 text-sm text-slate-800 dark:text-slate-200">
+                {escuela}
+              </Text>
+              <Text className="mt-3 text-xs font-bold uppercase text-blue-600 dark:text-blue-400">
+                Grupo
+              </Text>
+              <Text className="mt-1 text-sm text-slate-800 dark:text-slate-200">
+                {grupo}
+              </Text>
+              <Text className="mt-3 text-xs font-bold uppercase text-blue-600 dark:text-blue-400">
+                Descripción
+              </Text>
+              <Text className="mt-1 text-sm leading-5 text-slate-800 dark:text-slate-200">
+                {descripcion}
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={abrirNuevoExamen}
+              accessibilityRole="button"
+              className="mt-5 min-h-14 flex-row items-center justify-center rounded-xl bg-blue-600 px-4 py-4 active:opacity-70 dark:bg-blue-500"
+            >
+              <FontAwesomeIcon icon={faPlus} size={18} color="#ffffff" />
+              <Text className="ml-2 text-base font-bold text-white">
+                Crear examen
+              </Text>
+            </Pressable>
+
+            <View className="mt-7 flex-row items-center justify-between">
+              <Text className="text-lg font-extrabold text-black dark:text-white">
+                Mis exámenes
+              </Text>
+              <Text className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {examenes.length} registrados
+              </Text>
+            </View>
+
+            {cargando ? (
+              <View className="py-12">
+                <ActivityIndicator size="large" color="#2563eb" />
+                <Text className="mt-3 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Cargando exámenes...
+                </Text>
+              </View>
+            ) : examenes.length === 0 ? (
+              <View className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-8 dark:border-slate-700 dark:bg-slate-900">
+                <Text className="text-center text-base font-bold text-slate-700 dark:text-slate-200">
+                  Todavía no hay exámenes
+                </Text>
+                <Text className="mt-2 text-center text-sm leading-5 text-slate-500 dark:text-slate-400">
+                  Crea tu primer examen, agrega preguntas de opción múltiple y
+                  define la respuesta correcta.
+                </Text>
+              </View>
+            ) : (
+              <View className="mt-4 gap-3">
+                {examenes.map((examen) => {
+                  const totalPreguntas = leerPreguntasExamen(examen).length;
+
+                  return (
+                    <View
+                      key={examen.id}
+                      className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <Text className="text-base font-extrabold text-slate-900 dark:text-white">
+                        {examen.titulo}
+                      </Text>
+                      <Text className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {totalPreguntas} preguntas · Actualizado{" "}
+                        {formatearFecha(examen.fecha_actualizacion)}
+                      </Text>
+                      {examen.instrucciones ? (
+                        <Text
+                          numberOfLines={2}
+                          className="mt-2 text-sm text-slate-600 dark:text-slate-300"
+                        >
+                          {examen.instrucciones}
+                        </Text>
+                      ) : null}
+
+                      <View className="mt-4 flex-row flex-wrap gap-2">
+                        <Pressable
+                          onPress={() => abrirEditarExamen(examen)}
+                          className="min-h-10 flex-1 flex-row items-center justify-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
+                          accessibilityRole="button"
+                        >
+                          <FontAwesomeIcon
+                            icon={faPen}
+                            size={13}
+                            color="#fff"
+                          />
+                          <Text className="ml-2 text-xs font-bold text-white">
+                            Editar
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() => void exportarExamenPDF(examen)}
+                          disabled={
+                            exportandoId !== null || totalPreguntas === 0
+                          }
+                          className="min-h-10 flex-1 flex-row items-center justify-center rounded-lg bg-indigo-600 px-3 py-2 active:opacity-70"
+                          style={{
+                            opacity:
+                              exportandoId !== null || totalPreguntas === 0
+                                ? 0.55
+                                : 1,
+                          }}
+                          accessibilityRole="button"
+                        >
+                          {exportandoId === examen.id ? (
+                            <ActivityIndicator size="small" color="#fff" />
+                          ) : (
+                            <FontAwesomeIcon
+                              icon={faFilePdf}
+                              size={14}
+                              color="#fff"
+                            />
+                          )}
+                          <Text className="ml-2 text-xs font-bold text-white">
+                            PDF
+                          </Text>
+                        </Pressable>
+                      </View>
+
+                      <View className="mt-2 flex-row flex-wrap gap-2">
+                        <Pressable
+                          onPress={() => void abrirEscaner(examen)}
+                          disabled={totalPreguntas === 0 || procesando}
+                          className="min-h-10 flex-1 flex-row items-center justify-center rounded-lg bg-emerald-600 px-3 py-2 active:opacity-70"
+                          style={{ opacity: totalPreguntas === 0 ? 0.5 : 1 }}
+                          accessibilityRole="button"
+                        >
+                          <FontAwesomeIcon
+                            icon={faCamera}
+                            size={14}
+                            color="#fff"
+                          />
+                          <Text className="ml-2 text-xs font-bold text-white">
+                            Escanear
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() => void abrirHistorialResultados(examen)}
+                          className="min-h-10 flex-1 flex-row items-center justify-center rounded-lg bg-slate-700 px-3 py-2 active:opacity-70 dark:bg-slate-600"
+                          accessibilityRole="button"
+                        >
+                          <FontAwesomeIcon
+                            icon={faCheck}
+                            size={14}
+                            color="#fff"
+                          />
+                          <Text className="ml-2 text-xs font-bold text-white">
+                            Resultados
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() => confirmarEliminarExamen(examen)}
+                          className="min-h-10 w-11 items-center justify-center rounded-lg bg-red-600 px-2 py-2 active:opacity-70"
+                          accessibilityRole="button"
+                          accessibilityLabel={`Eliminar ${examen.titulo}`}
+                        >
+                          <FontAwesomeIcon
+                            icon={faTrash}
+                            size={14}
+                            color="#fff"
+                          />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            <View className="mt-6 rounded-xl bg-blue-50 p-3 dark:bg-slate-900">
+              <Text className="text-xs leading-5 text-blue-800 dark:text-blue-200">
+                El PDF genera una copia del examen y una hoja de respuestas con
+                QR para cada alumno. La cámara identifica al alumno y lee los
+                círculos marcados para calcular sus aciertos.
+              </Text>
+            </View>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+
+      {/* Editor de exámenes */}
+      <Modal
+        visible={modalEditorVisible}
+        animationType="slide"
+        onRequestClose={cerrarEditor}
+      >
+        <SafeAreaView
+          edges={["top", "left", "right", "bottom"]}
+          style={{ flex: 1, backgroundColor: colorFondo }}
+        >
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          >
+            <View className="flex-row items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-700">
+              <Pressable
+                onPress={cerrarEditor}
+                disabled={guardando}
+                className="h-10 w-10 items-center justify-center rounded-full bg-blue-100 dark:bg-slate-800"
+              >
+                <FontAwesomeIcon
+                  icon={faArrowLeft}
+                  size={18}
+                  color={modoOscuro ? "#60a5fa" : "#2563eb"}
+                />
+              </Pressable>
+              <Text className="text-lg font-extrabold text-slate-900 dark:text-white">
+                {examenEditando ? "Editar examen" : "Crear examen"}
+              </Text>
+              <View className="h-10 w-10" />
+            </View>
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ padding: 18, paddingBottom: 40 }}
+            >
+              <Text className="mb-2 text-sm font-bold text-slate-800 dark:text-slate-200">
+                Nombre del examen
+              </Text>
+              <TextInput
+                value={titulo}
+                onChangeText={setTitulo}
+                placeholder="Ej. Examen del segundo trimestre"
+                placeholderTextColor={colorSecundario}
+                maxLength={120}
+                className="min-h-12 rounded-xl border border-slate-200 bg-white px-4 py-3 text-base text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+
+              <Text className="mb-2 mt-4 text-sm font-bold text-slate-800 dark:text-slate-200">
+                Instrucciones (opcional)
+              </Text>
+              <TextInput
+                value={instrucciones}
+                onChangeText={setInstrucciones}
+                placeholder="Lee cada pregunta y marca una sola respuesta."
+                placeholderTextColor={colorSecundario}
+                multiline
+                textAlignVertical="top"
+                maxLength={1000}
+                className="min-h-20 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-black dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+
+              <View className="mt-7 flex-row items-center justify-between">
+                <View>
+                  <Text className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    Preguntas
+                  </Text>
+                  <Text className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {preguntas.length} de 50 · Cuatro incisos por pregunta
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={agregarPregunta}
+                  disabled={preguntas.length >= 50}
+                  className="flex-row items-center rounded-lg bg-blue-600 px-3 py-2 active:opacity-70"
+                  style={{ opacity: preguntas.length >= 50 ? 0.5 : 1 }}
+                >
+                  <FontAwesomeIcon icon={faPlus} size={13} color="#fff" />
+                  <Text className="ml-2 text-xs font-bold text-white">
+                    Agregar
+                  </Text>
+                </Pressable>
+              </View>
+
+              {preguntas.map((pregunta, indice) => (
+                <View
+                  key={pregunta.id}
+                  className="mt-4 rounded-2xl border border-blue-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-900"
+                >
+                  <View className="mb-3 flex-row items-center justify-between">
+                    <Text className="text-base font-extrabold text-blue-700 dark:text-blue-300">
+                      Pregunta {indice + 1}
+                    </Text>
+                    <Pressable
+                      onPress={() => eliminarPregunta(pregunta.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Eliminar pregunta ${indice + 1}`}
+                      className="h-9 w-9 items-center justify-center rounded-lg bg-red-50 dark:bg-red-950"
+                    >
+                      <FontAwesomeIcon
+                        icon={faTrash}
+                        size={14}
+                        color="#dc2626"
+                      />
+                    </Pressable>
+                  </View>
+
+                  <TextInput
+                    value={pregunta.texto}
+                    onChangeText={(texto) =>
+                      actualizarTextoPregunta(pregunta.id, texto)
+                    }
+                    placeholder="Escribe el enunciado de la pregunta..."
+                    placeholderTextColor={colorSecundario}
+                    multiline
+                    textAlignVertical="top"
+                    className="min-h-20 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-black dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+
+                  <Text className="mb-2 mt-4 text-xs font-bold uppercase text-slate-500 dark:text-slate-400">
+                    Incisos · Selecciona la respuesta correcta
+                  </Text>
+
+                  {pregunta.opciones.map((opcion) => {
+                    const esCorrecta =
+                      pregunta.respuestaCorrecta === opcion.letra;
+
+                    return (
+                      <View
+                        key={`${pregunta.id}-${opcion.letra}`}
+                        className="mb-2 flex-row items-center gap-2"
+                      >
+                        <Pressable
+                          onPress={() =>
+                            seleccionarRespuestaCorrecta(
+                              pregunta.id,
+                              opcion.letra,
+                            )
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={`Marcar inciso ${opcion.letra} como respuesta correcta`}
+                          className={`h-10 w-10 items-center justify-center rounded-full border ${
+                            esCorrecta
+                              ? "border-green-600 bg-green-600"
+                              : "border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
+                          }`}
+                        >
+                          <Text
+                            className={`font-extrabold ${
+                              esCorrecta
+                                ? "text-white"
+                                : "text-slate-700 dark:text-slate-200"
+                            }`}
+                          >
+                            {opcion.letra}
+                          </Text>
+                        </Pressable>
+
+                        <TextInput
+                          value={opcion.texto}
+                          onChangeText={(texto) =>
+                            actualizarTextoOpcion(
+                              pregunta.id,
+                              opcion.letra,
+                              texto,
+                            )
+                          }
+                          placeholder={`Texto del inciso ${opcion.letra}`}
+                          placeholderTextColor={colorSecundario}
+                          className={`min-h-10 flex-1 rounded-lg border px-3 py-2 text-sm text-black dark:text-white ${
+                            esCorrecta
+                              ? "border-green-500 bg-green-50 dark:border-green-700 dark:bg-green-950/40"
+                              : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+                          }`}
+                        />
+
+                        {esCorrecta ? (
+                          <FontAwesomeIcon
+                            icon={faCheck}
+                            size={15}
+                            color="#16a34a"
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+
+                  <Text className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    La opción marcada en verde será la respuesta que se
+                    calificará como correcta.
+                  </Text>
+                </View>
+              ))}
+
+              <Pressable
+                onPress={agregarPregunta}
+                disabled={preguntas.length >= 50}
+                className="mt-4 min-h-12 flex-row items-center justify-center rounded-xl border border-blue-300 bg-blue-50 px-4 py-3 dark:border-blue-800 dark:bg-blue-950"
+                style={{ opacity: preguntas.length >= 50 ? 0.5 : 1 }}
+              >
+                <FontAwesomeIcon
+                  icon={faPlus}
+                  size={15}
+                  color={modoOscuro ? "#93c5fd" : "#1d4ed8"}
+                />
+                <Text className="ml-2 font-bold text-blue-700 dark:text-blue-200">
+                  Agregar otra pregunta
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => void guardarExamenActual()}
+                disabled={guardando}
+                className="mt-6 min-h-14 items-center justify-center rounded-xl bg-green-600 px-4 py-4 active:opacity-70"
+                style={{ opacity: guardando ? 0.6 : 1 }}
+              >
+                {guardando ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text className="text-base font-extrabold text-white">
+                    Guardar examen
+                  </Text>
+                )}
+              </Pressable>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Escáner de hojas de respuestas */}
+      <Modal
+        visible={modalEscanerVisible}
+        animationType="slide"
+        onRequestClose={cerrarEscaner}
+      >
+        <SafeAreaView
+          edges={["top", "left", "right", "bottom"]}
+          style={{ flex: 1, backgroundColor: "#020617" }}
+        >
+          <View className="flex-row items-center justify-between px-4 py-3">
+            <Pressable
+              onPress={cerrarEscaner}
+              disabled={procesando}
+              className="h-10 w-10 items-center justify-center rounded-full bg-slate-800"
+            >
+              <FontAwesomeIcon icon={faXmark} size={19} color="#ffffff" />
+            </Pressable>
+            <View className="flex-1 px-3">
+              <Text className="text-center text-base font-extrabold text-white">
+                Escanear examen
+              </Text>
+              <Text
+                numberOfLines={1}
+                className="mt-1 text-center text-xs text-slate-300"
+              >
+                {examenEscaneando?.titulo ?? ""}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setLinterna((actual) => !actual)}
+              className="h-10 w-10 items-center justify-center rounded-full bg-slate-800"
+              accessibilityRole="button"
+              accessibilityLabel="Activar o desactivar linterna"
+            >
+              <FontAwesomeIcon
+                icon={faBolt}
+                size={17}
+                color={linterna ? "#facc15" : "#ffffff"}
+              />
+            </Pressable>
+          </View>
+
+          <View className="flex-1 overflow-hidden bg-black">
+            {!permisoCamara ? (
+              <View className="flex-1 items-center justify-center px-6">
+                <ActivityIndicator color="#ffffff" size="large" />
+                <Text className="mt-3 text-center text-sm text-white">
+                  Comprobando permiso de cámara...
+                </Text>
+              </View>
+            ) : !permisoCamara.granted ? (
+              <View className="flex-1 items-center justify-center px-6">
+                <Text className="text-center text-base font-bold text-white">
+                  Se necesita acceso a la cámara
+                </Text>
+                <Pressable
+                  onPress={() => void solicitarPermisoCamara()}
+                  className="mt-4 rounded-xl bg-blue-600 px-5 py-3"
+                >
+                  <Text className="font-bold text-white">Permitir cámara</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <>
+                <CameraView
+                  ref={cameraRef}
+                  style={{ flex: 1 }}
+                  facing="back"
+                  enableTorch={linterna}
+                  onCameraReady={() => setCamaraLista(true)}
+                  onBarcodeScanned={qrProcesado ? undefined : manejarCodigoQR}
+                  barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+                />
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: "absolute",
+                    left: 22,
+                    right: 22,
+                    top: 24,
+                    bottom: 24,
+                    borderWidth: 2,
+                    borderColor: "rgba(255,255,255,0.8)",
+                    borderRadius: 16,
+                  }}
+                />
+                <View className="absolute left-5 right-5 top-8 rounded-xl bg-black/65 px-3 py-2">
+                  <Text className="text-center text-xs font-semibold text-white">
+                    Coloca la hoja completa dentro del marco. Mantén visibles
+                    los cuatro cuadros negros y el código QR.
+                  </Text>
+                </View>
+              </>
+            )}
+          </View>
+
+          <View className="bg-slate-950 px-4 pb-4 pt-3">
+            {qrError ? (
+              <Text className="mb-2 text-center text-xs font-semibold text-red-300">
+                {qrError}
+              </Text>
+            ) : null}
+
+            {alumnoSeleccionado ? (
+              <View className="mb-3 rounded-xl bg-emerald-950 px-3 py-2">
+                <Text className="text-center text-xs text-emerald-200">
+                  Alumno identificado
+                </Text>
+                <Text className="mt-1 text-center text-sm font-extrabold text-white">
+                  {alumnoSeleccionado.nombre}
+                </Text>
+              </View>
+            ) : (
+              <Text className="mb-3 text-center text-xs text-slate-300">
+                Escanea el QR de la hoja o selecciona al alumno manualmente.
+              </Text>
+            )}
+
+            {selectorAlumnoVisible ? (
+              <View className="mb-3 max-h-44 rounded-xl border border-slate-700 bg-slate-900 p-2">
+                <ScrollView nestedScrollEnabled>
+                  {alumnos.map((alumno) => (
+                    <Pressable
+                      key={alumno.id}
+                      onPress={() => seleccionarAlumnoManual(alumno.id)}
+                      className="border-b border-slate-800 px-2 py-3"
+                    >
+                      <Text className="text-sm font-semibold text-white">
+                        {alumno.nombre}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+                <Pressable
+                  onPress={() => setSelectorAlumnoVisible(false)}
+                  className="mt-2 items-center rounded-lg bg-slate-800 py-2"
+                >
+                  <Text className="text-xs font-bold text-white">
+                    Cerrar lista
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            <View className="flex-row gap-2">
+              <Pressable
+                onPress={() => setSelectorAlumnoVisible((actual) => !actual)}
+                disabled={procesando}
+                className="min-h-12 flex-1 items-center justify-center rounded-xl border border-slate-600 px-3 py-3"
+              >
+                <Text className="text-center text-xs font-bold text-white">
+                  Elegir alumno
+                </Text>
+              </Pressable>
+
+              {qrProcesado && !alumnoSeleccionado ? (
+                <Pressable
+                  onPress={() => {
+                    setQrProcesado(false);
+                    setQrError("");
+                  }}
+                  className="min-h-12 flex-1 items-center justify-center rounded-xl border border-slate-600 px-3 py-3"
+                >
+                  <Text className="text-center text-xs font-bold text-white">
+                    Reintentar QR
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <Pressable
+              onPress={() => void capturarYCalificar()}
+              disabled={!alumnoSeleccionado || !camaraLista || procesando}
+              className="mt-2 min-h-14 flex-row items-center justify-center rounded-xl bg-emerald-600 px-4 py-3 active:opacity-70"
+              style={{
+                opacity:
+                  !alumnoSeleccionado || !camaraLista || procesando ? 0.5 : 1,
+              }}
+            >
+              {procesando ? (
+                <>
+                  <ActivityIndicator color="#ffffff" />
+                  <Text className="ml-2 font-extrabold text-white">
+                    Leyendo respuestas...
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <FontAwesomeIcon icon={faCamera} size={17} color="#ffffff" />
+                  <Text className="ml-2 font-extrabold text-white">
+                    Capturar y calificar
+                  </Text>
+                </>
+              )}
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Historial de resultados */}
+      <Modal
+        visible={modalHistorialVisible}
+        animationType="slide"
+        onRequestClose={() => setModalHistorialVisible(false)}
+      >
+        <SafeAreaView
+          edges={["top", "left", "right", "bottom"]}
+          style={{ flex: 1, backgroundColor: colorFondo }}
+        >
+          <View className="flex-row items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-700">
+            <Pressable
+              onPress={() => setModalHistorialVisible(false)}
+              className="h-10 w-10 items-center justify-center rounded-full bg-blue-100 dark:bg-slate-800"
+            >
+              <FontAwesomeIcon
+                icon={faArrowLeft}
+                size={18}
+                color={modoOscuro ? "#60a5fa" : "#2563eb"}
+              />
+            </Pressable>
+            <Text className="flex-1 px-3 text-center text-base font-extrabold text-slate-900 dark:text-white">
+              Resultados del examen
+            </Text>
+            <View className="h-10 w-10" />
+          </View>
+
+          <ScrollView
+            contentContainerStyle={{ padding: 18, paddingBottom: 35 }}
+          >
+            <Text className="mb-4 text-center text-lg font-bold text-slate-900 dark:text-white">
+              {examenHistorial?.titulo ?? ""}
+            </Text>
+
+            {cargandoResultados ? (
+              <View className="py-12">
+                <ActivityIndicator size="large" color="#2563eb" />
+                <Text className="mt-3 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Cargando resultados...
+                </Text>
+              </View>
+            ) : resultados.length === 0 ? (
+              <View className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 dark:border-slate-700 dark:bg-slate-900">
+                <Text className="text-center font-semibold text-slate-600 dark:text-slate-300">
+                  Todavía no hay exámenes revisados.
+                </Text>
+              </View>
+            ) : (
+              <View className="gap-3">
+                {resultados.map((resultado) => {
+                  const porcentaje =
+                    resultado.total_preguntas > 0
+                      ? Math.round(
+                          (resultado.aciertos / resultado.total_preguntas) *
+                            100,
+                        )
+                      : 0;
+
+                  return (
+                    <Pressable
+                      key={resultado.id}
+                      onPress={() => verResultadoGuardado(resultado)}
+                      className="rounded-xl border border-slate-200 bg-white p-4 active:opacity-70 dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <View className="flex-row items-center justify-between">
+                        <View className="flex-1 pr-3">
+                          <Text className="text-sm font-extrabold text-slate-900 dark:text-white">
+                            {resultado.alumno_nombre}
+                          </Text>
+                          <Text className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                            {formatearFecha(resultado.fecha)}
+                          </Text>
+                        </View>
+                        <View className="items-end">
+                          <Text className="text-lg font-extrabold text-blue-700 dark:text-blue-300">
+                            {resultado.aciertos}/{resultado.total_preguntas}
+                          </Text>
+                          <Text className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                            {porcentaje}%
+                          </Text>
+                        </View>
+                      </View>
+                      <Text className="mt-2 text-xs font-bold text-blue-600 dark:text-blue-400">
+                        Toca para ver las respuestas
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Detalle de calificación */}
+      <Modal
+        visible={modalDetalleVisible}
+        animationType="slide"
+        onRequestClose={() => setModalDetalleVisible(false)}
+      >
+        <SafeAreaView
+          edges={["top", "left", "right", "bottom"]}
+          style={{ flex: 1, backgroundColor: colorFondo }}
+        >
+          <View className="flex-row items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-700">
+            <Pressable
+              onPress={() => setModalDetalleVisible(false)}
+              className="h-10 w-10 items-center justify-center rounded-full bg-blue-100 dark:bg-slate-800"
+            >
+              <FontAwesomeIcon
+                icon={faArrowLeft}
+                size={18}
+                color={modoOscuro ? "#60a5fa" : "#2563eb"}
+              />
+            </Pressable>
+            <Text className="flex-1 px-3 text-center text-base font-extrabold text-slate-900 dark:text-white">
+              Revisión del examen
+            </Text>
+            <View className="h-10 w-10" />
+          </View>
+
+          {resultadoDetalle ? (
+            <ScrollView
+              contentContainerStyle={{ padding: 18, paddingBottom: 40 }}
+            >
+              <View className="items-center rounded-2xl bg-blue-600 px-5 py-6">
+                <Text className="text-center text-sm font-semibold text-blue-100">
+                  Resultado de
+                </Text>
+                <Text className="mt-1 text-center text-xl font-extrabold text-white">
+                  {resultadoDetalle.alumnoNombre}
+                </Text>
+                <Text className="mt-4 text-5xl font-black text-white">
+                  {resultadoDetalle.aciertos}/{resultadoDetalle.total}
+                </Text>
+                <Text className="mt-2 text-base font-bold text-blue-100">
+                  {resultadoDetalle.porcentaje}% de aciertos
+                </Text>
+                <Text className="mt-2 text-xs text-blue-100">
+                  {formatearFecha(resultadoDetalle.fecha)}
+                </Text>
+              </View>
+
+              <View className="mt-5 flex-row gap-2">
+                <View className="flex-1 rounded-xl bg-green-50 p-3 dark:bg-green-950/50">
+                  <Text className="text-center text-xl font-extrabold text-green-700 dark:text-green-300">
+                    {
+                      resultadoDetalle.detalles.filter(
+                        (detalle) => detalle.estado === "correcta",
+                      ).length
+                    }
+                  </Text>
+                  <Text className="mt-1 text-center text-xs font-bold text-green-700 dark:text-green-300">
+                    Correctas
+                  </Text>
+                </View>
+                <View className="flex-1 rounded-xl bg-red-50 p-3 dark:bg-red-950/50">
+                  <Text className="text-center text-xl font-extrabold text-red-700 dark:text-red-300">
+                    {
+                      resultadoDetalle.detalles.filter(
+                        (detalle) => detalle.estado === "incorrecta",
+                      ).length
+                    }
+                  </Text>
+                  <Text className="mt-1 text-center text-xs font-bold text-red-700 dark:text-red-300">
+                    Incorrectas
+                  </Text>
+                </View>
+                <View className="flex-1 rounded-xl bg-amber-50 p-3 dark:bg-amber-950/50">
+                  <Text className="text-center text-xl font-extrabold text-amber-700 dark:text-amber-300">
+                    {
+                      resultadoDetalle.detalles.filter(
+                        (detalle) =>
+                          detalle.estado === "sin_respuesta" ||
+                          detalle.estado === "multiple",
+                      ).length
+                    }
+                  </Text>
+                  <Text className="mt-1 text-center text-xs font-bold text-amber-700 dark:text-amber-300">
+                    Sin validar
+                  </Text>
+                </View>
+              </View>
+
+              <Text className="mb-3 mt-7 text-lg font-extrabold text-slate-900 dark:text-white">
+                Revisión por pregunta
+              </Text>
+
+              <View className="gap-3">
+                {resultadoDetalle.detalles.map((detalle) => {
+                  const correcta = detalle.estado === "correcta";
+                  const incorrecta = detalle.estado === "incorrecta";
+                  const estadoTexto = correcta
+                    ? "Correcta"
+                    : incorrecta
+                      ? "Incorrecta"
+                      : detalle.estado === "multiple"
+                        ? "Marcaste varias opciones"
+                        : "Sin respuesta";
+                  const colorEstado = correcta
+                    ? "text-green-700 dark:text-green-300"
+                    : incorrecta
+                      ? "text-red-700 dark:text-red-300"
+                      : "text-amber-700 dark:text-amber-300";
+                  const respuestaTexto =
+                    detalle.respuesta === "MULTIPLE"
+                      ? "Varias opciones"
+                      : (detalle.respuesta ?? "Sin respuesta");
+
+                  return (
+                    <View
+                      key={`resultado-${detalle.numero}`}
+                      className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <View className="flex-row items-start justify-between">
+                        <Text className="flex-1 pr-3 text-sm font-bold text-slate-900 dark:text-white">
+                          {detalle.numero}. {detalle.texto}
+                        </Text>
+                        <Text
+                          className={`text-xs font-extrabold ${colorEstado}`}
+                        >
+                          {estadoTexto}
+                        </Text>
+                      </View>
+                      <Text className="mt-3 text-xs text-slate-600 dark:text-slate-300">
+                        Tu respuesta: {respuestaTexto}
+                      </Text>
+                      <Text className="mt-1 text-xs font-bold text-blue-700 dark:text-blue-300">
+                        Respuesta correcta: {detalle.correcta}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          ) : null}
+        </SafeAreaView>
+      </Modal>
+    </>
+  );
+}
