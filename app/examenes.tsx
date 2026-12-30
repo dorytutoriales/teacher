@@ -33,7 +33,6 @@ import * as Print from "expo-print";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import * as Sharing from "expo-sharing";
 import { StatusBar } from "expo-status-bar";
-import { extractTextFromImage } from "expo-text-extractor";
 import { useColorScheme } from "nativewind";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -294,11 +293,12 @@ const crearHTMLExamenPDF = (
     "*{box-sizing:border-box;}" +
     "html,body{margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;color:#111827;}" +
     ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;position:relative;background:#fff;}" +
-    ".marcador{position:absolute;width:8mm;height:8mm;background:#000;}" +
-    ".superior-izquierdo{left:8mm;top:8mm;}" +
-    ".superior-derecho{left:194mm;top:8mm;}" +
-    ".inferior-izquierdo{left:8mm;top:281mm;}" +
-    ".inferior-derecho{left:194mm;top:281mm;}" +
+    ".marcador{position:absolute;width:8mm;height:8mm;background:#000;z-index:2;}" +
+    // Los cuatro marcadores ahora delimitan exclusivamente la hoja de respuestas.
+    ".superior-izquierdo{left:132mm;top:62mm;}" +
+    ".superior-derecho{left:186mm;top:62mm;}" +
+    ".inferior-izquierdo{left:132mm;top:261mm;}" +
+    ".inferior-derecho{left:186mm;top:261mm;}" +
     ".encabezado-examen{width:100%;border-bottom:1.5px solid #2563eb;padding-bottom:3mm;margin-bottom:3mm;padding-right:48mm;}" +
     ".encabezado-examen h1{font-size:16pt;color:#2563eb;text-align:left;margin:0 0 1mm;font-weight:800;}" +
     ".encabezado-examen h2{font-size:13pt;text-align:left;margin:0 0 2mm;}" +
@@ -326,65 +326,6 @@ const crearHTMLExamenPDF = (
     copiaExamen +
     "</body></html>"
   );
-};
-
-const normalizarTextoNombre = (valor: string) =>
-  valor
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLocaleLowerCase("es-MX")
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-const calcularSimilitudTexto = (a: string, b: string) => {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.includes(b) || b.includes(a)) {
-    return Math.min(a.length, b.length) / Math.max(a.length, b.length);
-  }
-
-  const anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i += 1) {
-    const actual = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      actual[j] = Math.min(
-        actual[j - 1] + 1,
-        anterior[j] + 1,
-        anterior[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
-    }
-    for (let j = 0; j <= b.length; j += 1) anterior[j] = actual[j];
-  }
-  return 1 - anterior[b.length] / Math.max(a.length, b.length);
-};
-
-const identificarAlumnoPorOCR = (
-  textosOCR: string[],
-  alumnos: AlumnoExamen[],
-) => {
-  const lineas = textosOCR
-    .map(normalizarTextoNombre)
-    .filter((linea) => linea.length >= 4);
-
-  let mejorCoincidencia: { alumno: AlumnoExamen; puntuacion: number } | null =
-    null;
-
-  for (const alumno of alumnos) {
-    const nombre = normalizarTextoNombre(alumno.nombre);
-    if (!nombre) continue;
-
-    for (const linea of lineas) {
-      const puntuacion = calcularSimilitudTexto(linea, nombre);
-      if (!mejorCoincidencia || puntuacion > mejorCoincidencia.puntuacion) {
-        mejorCoincidencia = { alumno, puntuacion };
-      }
-    }
-  }
-
-  return mejorCoincidencia && mejorCoincidencia.puntuacion >= 0.72
-    ? mejorCoincidencia.alumno
-    : null;
 };
 
 const crearDetalleResultado = (
@@ -900,9 +841,14 @@ export default function PantallaExamenes() {
         );
       }
 
+      // El QR identifica el examen. El alumno se selecciona antes de acercar
+      // la cámara a la sección de respuestas, porque el nombre queda fuera del encuadre.
       setAlumnoSeleccionadoId("");
-      setQrError("");
-      setAutoEscaneoPendiente(true);
+      setSelectorAlumnoVisible(true);
+      setQrError(
+        "Examen identificado. Selecciona al alumno y después enfoca únicamente la hoja de respuestas.",
+      );
+      setAutoEscaneoPendiente(false);
     } catch (error) {
       setQrProcesado(false);
       setQrError(
@@ -935,52 +881,35 @@ export default function PantallaExamenes() {
       return;
     }
 
+    const alumno = alumnos.find(
+      (elemento) => elemento.id === alumnoSeleccionadoId,
+    );
+
+    if (!alumno) {
+      setAutoEscaneoPendiente(false);
+      setSelectorAlumnoVisible(true);
+      setQrError(
+        "Selecciona al alumno para comenzar el escaneo de respuestas.",
+      );
+      return;
+    }
+
     setAutoEscaneoPendiente(false);
     setProcesando(true);
 
     try {
+      // El usuario coloca únicamente la sección de respuestas dentro del marco.
+      // Los cuatro marcadores de referencia están impresos alrededor de ese panel.
       const fotografia = await cameraRef.current.takePictureAsync({
         quality: 1,
         skipProcessing: false,
       });
 
       if (!fotografia?.uri) {
-        throw new Error("No fue posible capturar la fotografía de la hoja.");
+        throw new Error("No fue posible capturar la hoja de respuestas.");
       }
 
-      let alumno = alumnos.find(
-        (elemento) => elemento.id === alumnoSeleccionadoId,
-      );
-
-      // Si no se eligió manualmente, ML Kit lee el nombre escrito en la hoja.
-      if (!alumno) {
-        let textosOCR: string[] = [];
-        try {
-          textosOCR = await extractTextFromImage(fotografia.uri);
-        } catch (errorOCR) {
-          console.error("Error al reconocer el nombre con ML Kit:", errorOCR);
-        }
-
-        const alumnoOCR = identificarAlumnoPorOCR(textosOCR, alumnos);
-
-        if (!alumnoOCR) {
-          const textoLeido = textosOCR.join(" · ").slice(0, 180);
-          setSelectorAlumnoVisible(true);
-          setQrError(
-            textoLeido
-              ? `No pude relacionar con seguridad el nombre leído (${textoLeido}). Selecciona al alumno para continuar.`
-              : "No pude leer el nombre escrito. Selecciona al alumno para continuar.",
-          );
-          return;
-        }
-
-        alumno = alumnoOCR;
-        setAlumnoSeleccionadoId(alumno.id);
-      }
-
-      // Limita el área de la imagen antes de decodificarla con jpeg-js.
-      // El ancho por sí solo no es suficiente: una foto vertical puede seguir
-      // superando el límite de megapíxeles aunque se reduzca a 1800 px de ancho.
+      // Mantiene el límite de megapíxeles para evitar que jpeg-js exceda memoria.
       const anchoOriginal = fotografia.width || 1;
       const altoOriginal = fotografia.height || 1;
       const maxPixeles = 2_800_000;
@@ -1008,7 +937,7 @@ export default function PantallaExamenes() {
           },
         ],
         {
-          compress: 0.92,
+          compress: 0.95,
           format: ImageManipulator.SaveFormat.JPEG,
           base64: true,
         },
@@ -1018,12 +947,24 @@ export default function PantallaExamenes() {
         throw new Error("No fue posible preparar la imagen para su lectura.");
       }
 
-      await new Promise<void>((resolver) => setTimeout(resolver, 60));
+      await new Promise<void>((resolver) => setTimeout(resolver, 80));
 
       const respuestas = leerHojaRespuestasOMR(
         imagenReducida.base64,
         preguntasEscaneando.length,
       );
+
+      // Una lectura completamente vacía suele indicar que el panel no quedó
+      // dentro del encuadre; se reintenta en lugar de guardar una calificación falsa.
+      const respuestasDetectadas = respuestas.filter(
+        (respuesta) => respuesta !== null,
+      ).length;
+
+      if (respuestasDetectadas === 0) {
+        throw new Error(
+          "No se detectaron respuestas. Centra los cuatro marcadores negros de la hoja de respuestas dentro del marco.",
+        );
+      }
 
       const aciertos = respuestas.reduce(
         (total, respuesta, indice) =>
@@ -1055,16 +996,22 @@ export default function PantallaExamenes() {
         ),
       );
 
+      setAutoEscaneoPendiente(false);
       setModalEscanerVisible(false);
       setTimeout(() => setModalDetalleVisible(true), 250);
     } catch (error) {
-      console.error("Error al leer la hoja de respuestas:", error);
-      Alert.alert(
-        "No fue posible revisar el examen",
-        error instanceof Error
-          ? error.message
-          : "Vuelve a colocar la hoja completa frente a la cámara y escanéala nuevamente.",
+      console.warn(
+        "Lectura OMR no válida; se reintentará automáticamente:",
+        error,
       );
+      setQrError(
+        error instanceof Error
+          ? `${error.message} Reintentando automáticamente...`
+          : "No se pudo leer la hoja. Reintentando automáticamente...",
+      );
+      // El efecto de abajo vuelve a capturar automáticamente mientras el
+      // escáner permanezca abierto y el alumno esté seleccionado.
+      setAutoEscaneoPendiente(true);
     } finally {
       setProcesando(false);
     }
@@ -1079,7 +1026,7 @@ export default function PantallaExamenes() {
     ) {
       const temporizador = setTimeout(() => {
         void capturarYCalificar();
-      }, 350);
+      }, 1100);
 
       return () => clearTimeout(temporizador);
     }
@@ -1732,20 +1679,24 @@ export default function PantallaExamenes() {
                   pointerEvents="none"
                   style={{
                     position: "absolute",
-                    left: 22,
-                    right: 22,
-                    top: 24,
-                    bottom: 24,
+                    left: qrProcesado ? "23%" : 8,
+                    right: qrProcesado ? "23%" : 8,
+                    top: qrProcesado ? 18 : 24,
+                    bottom: qrProcesado ? 18 : 24,
                     borderWidth: 2,
-                    borderColor: "rgba(255,255,255,0.8)",
+                    borderColor: qrProcesado
+                      ? "rgba(52,211,153,0.95)"
+                      : "rgba(255,255,255,0.8)",
                     borderRadius: 16,
                   }}
                 />
-                <View className="absolute left-5 right-5 top-8 rounded-xl bg-black/65 px-3 py-2">
+                <View className="absolute left-5 right-5 top-8 rounded-xl bg-black/75 px-3 py-2">
                   <Text className="text-center text-xs font-semibold text-white">
-                    Coloca la hoja completa dentro del marco. Mantén visibles
-                    los cuatro cuadros negros y el QR. Al detectarlo, se tomará
-                    la fotografía automáticamente.
+                    {qrProcesado
+                      ? alumnoSeleccionado
+                        ? "Acerca el celular y encuadra ÚNICAMENTE la hoja de respuestas. Mantén visibles sus cuatro cuadros negros. El escaneo se repetirá automáticamente hasta leerla."
+                        : "Primero selecciona al alumno en la parte inferior para comenzar a escanear únicamente la hoja de respuestas."
+                      : "Primero enfoca el código QR del examen para identificarlo. Después seleccionarás al alumno y acercarás la cámara a la hoja de respuestas."}
                   </Text>
                 </View>
               </>
@@ -1770,8 +1721,9 @@ export default function PantallaExamenes() {
               </View>
             ) : (
               <Text className="mb-3 text-center text-xs text-slate-300">
-                Escanea el QR del examen. La cámara leerá el nombre escrito y
-                calificará la hoja automáticamente.
+                {qrProcesado
+                  ? "Selecciona al alumno para iniciar el escaneo automático de la sección de respuestas."
+                  : "Escanea el QR del examen. Después selecciona al alumno para enfocar únicamente la hoja de respuestas."}
               </Text>
             )}
 

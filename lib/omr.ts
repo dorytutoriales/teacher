@@ -217,7 +217,7 @@ const encontrarMarcadores = (imagen: ImagenGris) => {
 
   if (componentes.length < 4) {
     throw new Error(
-      "No se encontraron los cuatro cuadros negros de la hoja. Coloca la hoja completa dentro de la cámara, sin tapar las esquinas y con buena iluminación.",
+      "No se encontraron los cuatro cuadros negros de la hoja de respuestas. Acerca la cámara al panel y mantén visibles sus cuatro esquinas.",
     );
   }
 
@@ -403,29 +403,31 @@ export const leerHojaRespuestasOMR = (
   const imagen = convertirImagenAGris(decodificada);
   const marcadores = encontrarMarcadores(imagen);
 
-  // Los centros de los cuadros impresos están en estas coordenadas A4 (mm).
+  // Los centros de los marcadores impresos están en las coordenadas A4 del panel de respuestas (mm).
   const homografia = calcularHomografia([
     {
-      x: 12,
-      y: 12,
+      // Coordenadas físicas de los centros de los marcadores del panel:
+      // x=136/190 mm y y=66/265 mm en el PDF A4.
+      x: 136,
+      y: 66,
       u: marcadores.superiorIzquierdo.centroX,
       v: marcadores.superiorIzquierdo.centroY,
     },
     {
-      x: 198,
-      y: 12,
+      x: 190,
+      y: 66,
       u: marcadores.superiorDerecho.centroX,
       v: marcadores.superiorDerecho.centroY,
     },
     {
-      x: 12,
-      y: 285,
+      x: 136,
+      y: 265,
       u: marcadores.inferiorIzquierdo.centroX,
       v: marcadores.inferiorIzquierdo.centroY,
     },
     {
-      x: 198,
-      y: 285,
+      x: 190,
+      y: 265,
       u: marcadores.inferiorDerecho.centroX,
       v: marcadores.inferiorDerecho.centroY,
     },
