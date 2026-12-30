@@ -1,5 +1,6 @@
 import {
   eliminarExamen,
+  enviarResultadosACalificaciones,
   guardarExamen,
   guardarResultadoExamen,
   obtenerAlumnosParaExamen,
@@ -28,6 +29,7 @@ import {
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Crypto from "expo-crypto";
+import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as Print from "expo-print";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
@@ -49,6 +51,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import * as XLSX from "xlsx";
 
 type ParametrosExamenes = {
   id?: string | string[];
@@ -61,6 +64,7 @@ type ParametrosExamenes = {
 type DetallePreguntaResultado = {
   numero: number;
   texto: string;
+  opciones: PreguntaExamen["opciones"];
   respuesta: RespuestaOMR;
   correcta: LetraOpcionExamen;
   estado: "correcta" | "incorrecta" | "sin_respuesta" | "multiple";
@@ -74,6 +78,8 @@ type ResultadoDetalle = {
   fecha: string;
   detalles: DetallePreguntaResultado[];
 };
+
+type FormatoExportacionResultados = "pdf" | "word" | "excel";
 
 type QRExamen = {
   v: number;
@@ -299,7 +305,7 @@ const crearHTMLExamenPDF = (
     "@page{size:210mm 297mm;margin:0;}" +
     "*{box-sizing:border-box;}" +
     "html,body{margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;color:#111827;}" +
-    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;position:relative;background:#fff;}" +
+    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;position:relative;background:#fff;overflow:visible;}" +
     ".marcador{position:absolute;width:8mm;height:8mm;background:#000;z-index:2;}" +
     // Los cuatro marcadores ahora delimitan exclusivamente la hoja de respuestas.
     ".superior-izquierdo{left:132mm;top:62mm;}" +
@@ -319,10 +325,10 @@ const crearHTMLExamenPDF = (
     ".texto-qr{position:absolute;right:16mm;top:46mm;width:31mm;text-align:center;font-size:6pt;color:#475569;}" +
     ".lista-preguntas{width:101mm;margin-top:17mm;padding-right:2mm;}" +
     ".subtitulo-preguntas{font-size:9pt;font-weight:800;color:#1d4ed8;border-bottom:1px solid #cbd5e1;padding-bottom:1.5mm;margin-bottom:2mm;}" +
-    ".pregunta{break-inside:avoid;page-break-inside:avoid;margin:0 0 2.5mm;}" +
-    ".enunciado{font-size:7.6pt;font-weight:700;line-height:1.25;margin-bottom:0.8mm;}" +
-    ".opciones{display:grid;grid-template-columns:1fr 1fr;gap:0.5mm 2mm;padding-left:2mm;}" +
-    ".opcion{font-size:7pt;line-height:1.2;}" +
+    ".pregunta{display:block;break-inside:auto;page-break-inside:auto;margin:0 0 2.5mm;min-width:0;overflow:visible;}" +
+    ".enunciado{display:block;font-size:7.6pt;font-weight:700;line-height:1.35;margin-bottom:0.8mm;white-space:normal;overflow-wrap:anywhere;word-break:normal;}" +
+    ".opciones{display:block;padding-left:2mm;min-width:0;}" +
+    ".opcion{display:block;font-size:7pt;line-height:1.3;margin:0 0 0.8mm;white-space:normal;overflow-wrap:anywhere;word-break:normal;}" +
     ".panel-respuestas{position:absolute;left:132mm;top:62mm;width:62mm;height:207mm;border-left:0.3mm solid #cbd5e1;}" +
     // El encabezado queda centrado en el espacio libre entre los marcadores superiores.
     ".titulo-hoja{position:absolute;left:8.5mm;top:0mm;width:45mm;text-align:center;font-size:8.5pt;line-height:3.5mm;font-weight:800;color:#111827;margin:0;}" +
@@ -361,6 +367,7 @@ const crearDetalleResultado = (
       return {
         numero: indice + 1,
         texto: pregunta.texto,
+        opciones: pregunta.opciones,
         respuesta,
         correcta: pregunta.respuestaCorrecta,
         estado,
@@ -448,6 +455,8 @@ export default function PantallaExamenes() {
   );
   const [resultados, setResultados] = useState<ResultadoExamenGuardado[]>([]);
   const [cargandoResultados, setCargandoResultados] = useState(false);
+  const [exportandoResultados, setExportandoResultados] = useState(false);
+  const [enviandoCalificaciones, setEnviandoCalificaciones] = useState(false);
 
   const [modalDetalleVisible, setModalDetalleVisible] = useState(false);
   const [resultadoDetalle, setResultadoDetalle] =
@@ -1113,6 +1122,379 @@ export default function PantallaExamenes() {
 
     setModalHistorialVisible(false);
     setTimeout(() => setModalDetalleVisible(true), 250);
+  };
+
+  const exportarResultadosExamen = async (
+    formato: FormatoExportacionResultados,
+  ) => {
+    if (!examenHistorial || exportandoResultados) return;
+    if (resultados.length === 0) {
+      Alert.alert("Sin resultados", "Todavía no hay resultados para exportar.");
+      return;
+    }
+
+    setExportandoResultados(true);
+    try {
+      const disponible = await Sharing.isAvailableAsync();
+      if (!disponible)
+        throw new Error(
+          "La función para compartir archivos no está disponible.",
+        );
+
+      const preguntasBase = leerPreguntasExamen(examenHistorial);
+      const filasResumen = resultados.map((resultado, indice) => {
+        const total = Number(resultado.total_preguntas || 0);
+        const aciertos = Number(resultado.aciertos || 0);
+        const porcentaje = total > 0 ? (aciertos / total) * 100 : 0;
+        return {
+          numero: indice + 1,
+          alumno: resultado.alumno_nombre,
+          aciertos,
+          errores: Math.max(0, total - aciertos),
+          total,
+          porcentaje,
+          fecha: formatearFecha(resultado.fecha),
+        };
+      });
+
+      const promedio = filasResumen.length
+        ? filasResumen.reduce((suma, fila) => suma + fila.porcentaje, 0) /
+          filasResumen.length
+        : 0;
+      const mayor = filasResumen.length
+        ? Math.max(...filasResumen.map((fila) => fila.porcentaje))
+        : 0;
+      const menor = filasResumen.length
+        ? Math.min(...filasResumen.map((fila) => fila.porcentaje))
+        : 0;
+
+      const detallesPorAlumno = resultados.map((resultado) => {
+        let preguntas = preguntasBase;
+        let respuestas: RespuestaOMR[] = [];
+        try {
+          const guardadas = JSON.parse(
+            resultado.preguntas_json || "[]",
+          ) as unknown;
+          if (Array.isArray(guardadas) && guardadas.length)
+            preguntas = guardadas as PreguntaExamen[];
+        } catch (error) {
+          console.warn(
+            "No se pudieron leer las preguntas guardadas del resultado",
+            error,
+          );
+        }
+        try {
+          const guardadas = JSON.parse(
+            resultado.respuestas_json || "[]",
+          ) as unknown;
+          if (Array.isArray(guardadas))
+            respuestas = guardadas as RespuestaOMR[];
+        } catch (error) {
+          console.warn(
+            "No se pudieron leer las respuestas guardadas del resultado",
+            error,
+          );
+        }
+        const detalle = crearDetalleResultado(
+          resultado.alumno_nombre,
+          preguntas,
+          respuestas,
+          resultado.fecha,
+        );
+        return { resultado, detalle };
+      });
+
+      const preguntasParaEstadistica =
+        detallesPorAlumno[0]?.detalle.detalles ?? [];
+      const estadisticasPreguntas = preguntasParaEstadistica.map(
+        (preguntaBase, indice) => {
+          let correctas = 0;
+          let incorrectas = 0;
+          let sinRespuesta = 0;
+          detallesPorAlumno.forEach(({ detalle }) => {
+            const preguntaAlumno = detalle.detalles[indice];
+            if (!preguntaAlumno) return;
+            if (preguntaAlumno.estado === "correcta") correctas += 1;
+            else if (
+              preguntaAlumno.estado === "sin_respuesta" ||
+              preguntaAlumno.estado === "multiple"
+            )
+              sinRespuesta += 1;
+            else incorrectas += 1;
+          });
+          return {
+            numero: indice + 1,
+            pregunta: preguntaBase.texto,
+            correcta: preguntaBase.correcta,
+            correctas,
+            incorrectas,
+            sinRespuesta,
+          };
+        },
+      );
+
+      const escape = escaparHTML;
+      const htmlResumen = filasResumen
+        .map(
+          (fila) =>
+            `<tr><td>${fila.numero}</td><td>${escape(fila.alumno)}</td><td>${fila.aciertos}</td><td>${fila.errores}</td><td>${fila.total}</td><td>${fila.porcentaje.toFixed(1)}%</td><td>${escape(fila.fecha)}</td></tr>`,
+        )
+        .join("");
+      const htmlPreguntas = estadisticasPreguntas
+        .map(
+          (fila) =>
+            `<tr><td>${fila.numero}</td><td>${escape(fila.pregunta)}</td><td>${fila.correcta}</td><td>${fila.correctas}</td><td>${fila.incorrectas}</td><td>${fila.sinRespuesta}</td></tr>`,
+        )
+        .join("");
+      const htmlDetalles = detallesPorAlumno
+        .map(({ detalle }) => {
+          const filas = detalle.detalles
+            .map((item) => {
+              const respuesta =
+                item.respuesta === "MULTIPLE"
+                  ? "Varias opciones"
+                  : (item.respuesta ?? "Sin respuesta");
+              const textoRespuesta =
+                item.respuesta && item.respuesta !== "MULTIPLE"
+                  ? (item.opciones.find(
+                      (opcion) => opcion.letra === item.respuesta,
+                    )?.texto ?? "")
+                  : "";
+              const textoCorrecta =
+                item.opciones.find((opcion) => opcion.letra === item.correcta)
+                  ?.texto ?? "";
+              const estado =
+                item.estado === "correcta"
+                  ? "Correcta"
+                  : item.estado === "incorrecta"
+                    ? "Incorrecta"
+                    : item.estado === "multiple"
+                      ? "Respuesta múltiple"
+                      : "Sin respuesta";
+              return `<tr><td>${item.numero}</td><td>${escape(item.texto)}</td><td>${escape(respuesta)}${textoRespuesta ? `) ${escape(textoRespuesta)}` : ""}</td><td>${item.correcta}) ${escape(textoCorrecta)}</td><td>${estado}</td></tr>`;
+            })
+            .join("");
+          return `<section class="alumno"><h3>${escape(detalle.alumnoNombre)} — ${detalle.aciertos}/${detalle.total} (${detalle.porcentaje}%)</h3><p>Fecha: ${escape(formatearFecha(detalle.fecha))}</p><table><thead><tr><th>N.º</th><th>Pregunta</th><th>Respuesta del alumno</th><th>Correcta</th><th>Resultado</th></tr></thead><tbody>${filas}</tbody></table></section>`;
+        })
+        .join("");
+
+      const fecha = new Date().toLocaleDateString("es-MX", {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+      });
+      const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/><title>Resultados ${escape(examenHistorial.titulo)}</title><style>
+        @page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#172033;font-size:9pt}h1{color:#1d4ed8;text-align:center;margin:0 0 4px;font-size:20pt}h2{text-align:center;margin:0 0 5px;font-size:15pt}h3{font-size:12pt;color:#1d4ed8;margin:0 0 4px}p.meta{text-align:center;color:#64748b;margin:0 0 15px} .stats{display:flex;gap:8px;margin:12px 0 18px}.stat{flex:1;border:1px solid #cbd5e1;border-radius:6px;padding:8px;text-align:center}.stat b{display:block;font-size:15pt;color:#1d4ed8}table{width:100%;border-collapse:collapse;margin:8px 0 18px;table-layout:auto}th,td{border:1px solid #cbd5e1;padding:5px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#dbeafe;color:#1e3a8a}td:first-child,th:first-child{text-align:center;width:35px}.alumno{margin-top:18px;break-before:page;page-break-before:always}.alumno table{font-size:8pt}.alumno th:nth-child(2){width:48%}</style></head><body>
+        <h1>Dory Teacher</h1><h2>Resultados: ${escape(examenHistorial.titulo)}</h2><p class="meta">Clase: ${escape(nombreClase)} · Exportado: ${escape(fecha)} · ${resultados.length} alumnos evaluados</p>
+        <div class="stats"><div class="stat"><b>${resultados.length}</b>Alumnos evaluados</div><div class="stat"><b>${promedio.toFixed(1)}%</b>Promedio grupal</div><div class="stat"><b>${mayor.toFixed(1)}%</b>Resultado más alto</div><div class="stat"><b>${menor.toFixed(1)}%</b>Resultado más bajo</div></div>
+        <h3>Resumen global por alumno</h3><table><thead><tr><th>N.º</th><th>Alumno</th><th>Aciertos</th><th>Errores / sin acierto</th><th>Preguntas</th><th>Porcentaje</th><th>Fecha</th></tr></thead><tbody>${htmlResumen}</tbody></table>
+        <h3>Estadística por pregunta</h3><table><thead><tr><th>N.º</th><th>Pregunta</th><th>Correcta</th><th>Aciertos</th><th>Incorrectas</th><th>Sin respuesta / múltiple</th></tr></thead><tbody>${htmlPreguntas}</tbody></table>
+        <h3>Detalle individual de respuestas</h3>${htmlDetalles}
+        </body></html>`;
+
+      const fechaArchivo = new Date().toISOString().slice(0, 10);
+      const nombreBase = `resultados_${examenHistorial.id.replace(/[^a-zA-Z0-9_-]/g, "_")}_${fechaArchivo}`;
+      if (formato === "pdf") {
+        const archivo = await Print.printToFileAsync({
+          html,
+          width: 842,
+          height: 595,
+        });
+        await Sharing.shareAsync(archivo.uri, {
+          mimeType: "application/pdf",
+          dialogTitle: "Compartir resultados en PDF",
+        });
+      } else {
+        const directorio =
+          FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+        if (!directorio)
+          throw new Error(
+            "No se encontró una carpeta para guardar el archivo.",
+          );
+        if (formato === "word") {
+          const ruta = `${directorio}${nombreBase}.doc`;
+          await FileSystem.writeAsStringAsync(ruta, html, { encoding: "utf8" });
+          await Sharing.shareAsync(ruta, {
+            mimeType: "application/msword",
+            dialogTitle: "Compartir resultados en Word",
+          });
+        } else {
+          const filasDetalle: (string | number)[][] = [
+            [
+              "Alumno",
+              "N.º",
+              "Pregunta",
+              "Respuesta del alumno",
+              "Respuesta correcta",
+              "Estado",
+              "Aciertos",
+              "Total",
+              "Porcentaje",
+            ],
+          ];
+          detallesPorAlumno.forEach(({ detalle }) =>
+            detalle.detalles.forEach((item) => {
+              filasDetalle.push([
+                detalle.alumnoNombre,
+                item.numero,
+                item.texto,
+                item.respuesta === "MULTIPLE"
+                  ? "Varias opciones"
+                  : item.respuesta
+                    ? `${item.respuesta}) ${item.opciones.find((opcion) => opcion.letra === item.respuesta)?.texto ?? ""}`
+                    : "Sin respuesta",
+                `${item.correcta}) ${item.opciones.find((opcion) => opcion.letra === item.correcta)?.texto ?? ""}`,
+                item.estado === "correcta"
+                  ? "Correcta"
+                  : item.estado === "incorrecta"
+                    ? "Incorrecta"
+                    : item.estado === "multiple"
+                      ? "Respuesta múltiple"
+                      : "Sin respuesta",
+                detalle.aciertos,
+                detalle.total,
+                `${detalle.porcentaje}%`,
+              ]);
+            }),
+          );
+          const libro = XLSX.utils.book_new();
+          const hojaResumen = XLSX.utils.aoa_to_sheet([
+            ["Dory Teacher · Resultados de examen"],
+            ["Examen", examenHistorial.titulo],
+            ["Clase", nombreClase],
+            ["Fecha de exportación", fecha],
+            [],
+            ["Alumnos evaluados", resultados.length],
+            ["Promedio grupal", `${promedio.toFixed(1)}%`],
+            ["Resultado más alto", `${mayor.toFixed(1)}%`],
+            ["Resultado más bajo", `${menor.toFixed(1)}%`],
+            [],
+            [
+              "N.º",
+              "Alumno",
+              "Aciertos",
+              "Errores / sin acierto",
+              "Preguntas",
+              "Porcentaje",
+              "Fecha",
+            ],
+            ...filasResumen.map((fila) => [
+              fila.numero,
+              fila.alumno,
+              fila.aciertos,
+              fila.errores,
+              fila.total,
+              `${fila.porcentaje.toFixed(1)}%`,
+              fila.fecha,
+            ]),
+          ]);
+          hojaResumen["!cols"] = [
+            { wch: 8 },
+            { wch: 32 },
+            { wch: 12 },
+            { wch: 20 },
+            { wch: 12 },
+            { wch: 14 },
+            { wch: 24 },
+          ];
+          const hojaPreguntas = XLSX.utils.aoa_to_sheet([
+            [
+              "N.º",
+              "Pregunta",
+              "Respuesta correcta",
+              "Aciertos",
+              "Incorrectas",
+              "Sin respuesta / múltiple",
+            ],
+            ...estadisticasPreguntas.map((fila) => [
+              fila.numero,
+              fila.pregunta,
+              fila.correcta,
+              fila.correctas,
+              fila.incorrectas,
+              fila.sinRespuesta,
+            ]),
+          ]);
+          hojaPreguntas["!cols"] = [
+            { wch: 8 },
+            { wch: 60 },
+            { wch: 18 },
+            { wch: 12 },
+            { wch: 14 },
+            { wch: 25 },
+          ];
+          const hojaDetalle = XLSX.utils.aoa_to_sheet(filasDetalle);
+          hojaDetalle["!cols"] = [
+            { wch: 30 },
+            { wch: 8 },
+            { wch: 60 },
+            { wch: 25 },
+            { wch: 20 },
+            { wch: 22 },
+            { wch: 10 },
+            { wch: 10 },
+            { wch: 12 },
+          ];
+          XLSX.utils.book_append_sheet(libro, hojaResumen, "Resumen global");
+          XLSX.utils.book_append_sheet(libro, hojaPreguntas, "Por pregunta");
+          XLSX.utils.book_append_sheet(
+            libro,
+            hojaDetalle,
+            "Detalle individual",
+          );
+          const base64 = XLSX.write(libro, {
+            bookType: "xlsx",
+            type: "base64",
+          });
+          const ruta = `${directorio}${nombreBase}.xlsx`;
+          await FileSystem.writeAsStringAsync(ruta, base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          await Sharing.shareAsync(ruta, {
+            mimeType:
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            dialogTitle: "Compartir resultados en Excel",
+          });
+        }
+      }
+    } catch (error) {
+      console.error("Error al exportar los resultados del examen:", error);
+      Alert.alert(
+        "Error al exportar",
+        error instanceof Error
+          ? error.message
+          : "No fue posible generar o compartir los resultados.",
+      );
+    } finally {
+      setExportandoResultados(false);
+    }
+  };
+
+  const enviarCalificacionesDelExamen = async () => {
+    if (!examenHistorial || enviandoCalificaciones) return;
+    if (resultados.length === 0) {
+      Alert.alert("Sin resultados", "No hay calificaciones para enviar.");
+      return;
+    }
+    setEnviandoCalificaciones(true);
+    try {
+      const respuesta = await enviarResultadosACalificaciones(
+        examenHistorial,
+        resultados,
+      );
+      Alert.alert(
+        "Calificaciones enviadas",
+        `Se enviaron ${respuesta.guardados} calificaciones a la sección Calificaciones, en la columna "Examen: ${examenHistorial.titulo}". La escala utilizada fue ${respuesta.minimo} a ${respuesta.maximo}. El peso inicial de la columna es 0%; puedes ajustarlo en Configurar total.`,
+      );
+    } catch (error) {
+      console.error("Error al enviar las calificaciones del examen:", error);
+      Alert.alert(
+        "No fue posible enviar las calificaciones",
+        error instanceof Error ? error.message : "Inténtalo nuevamente.",
+      );
+    } finally {
+      setEnviandoCalificaciones(false);
+    }
   };
 
   const cerrarEditor = () => {
@@ -1822,6 +2204,56 @@ export default function PantallaExamenes() {
               {examenHistorial?.titulo ?? ""}
             </Text>
 
+            {!cargandoResultados && resultados.length > 0 ? (
+              <View className="mb-4 gap-2">
+                <Text className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                  Exportar informe completo y compartir
+                </Text>
+                <View className="flex-row gap-2">
+                  {(
+                    ["pdf", "word", "excel"] as FormatoExportacionResultados[]
+                  ).map((formato) => (
+                    <Pressable
+                      key={formato}
+                      disabled={exportandoResultados}
+                      onPress={() => void exportarResultadosExamen(formato)}
+                      className="min-h-11 flex-1 items-center justify-center rounded-xl bg-indigo-600 px-2 py-2 active:opacity-70"
+                      style={{ opacity: exportandoResultados ? 0.55 : 1 }}
+                    >
+                      {exportandoResultados ? (
+                        <ActivityIndicator color="#fff" size="small" />
+                      ) : (
+                        <Text className="text-xs font-extrabold uppercase text-white">
+                          {formato}
+                        </Text>
+                      )}
+                    </Pressable>
+                  ))}
+                </View>
+                <Pressable
+                  disabled={enviandoCalificaciones}
+                  onPress={() => void enviarCalificacionesDelExamen()}
+                  className="min-h-12 flex-row items-center justify-center rounded-xl bg-emerald-700 px-4 py-3 active:opacity-70"
+                  style={{ opacity: enviandoCalificaciones ? 0.6 : 1 }}
+                >
+                  {enviandoCalificaciones ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <FontAwesomeIcon icon={faCheck} size={15} color="#fff" />
+                  )}
+                  <Text className="ml-2 text-center text-sm font-extrabold text-white">
+                    Enviar calificaciones a Calificaciones
+                  </Text>
+                </Pressable>
+                <Text className="text-xs leading-5 text-slate-500 dark:text-slate-400">
+                  El informe incluye resumen grupal, estadísticas por pregunta y
+                  revisión individual de respuestas. La columna del examen se
+                  crea con peso inicial de 0% para que no cambie tus
+                  ponderaciones actuales.
+                </Text>
+              </View>
+            ) : null}
+
             {cargandoResultados ? (
               <View className="py-12">
                 <ActivityIndicator size="large" color="#2563eb" />
@@ -2014,9 +2446,15 @@ export default function PantallaExamenes() {
                       </View>
                       <Text className="mt-3 text-xs text-slate-600 dark:text-slate-300">
                         Tu respuesta: {respuestaTexto}
+                        {detalle.respuesta && detalle.respuesta !== "MULTIPLE"
+                          ? `) ${detalle.opciones.find((opcion) => opcion.letra === detalle.respuesta)?.texto ?? ""}`
+                          : ""}
                       </Text>
                       <Text className="mt-1 text-xs font-bold text-blue-700 dark:text-blue-300">
-                        Respuesta correcta: {detalle.correcta}
+                        Respuesta correcta: {detalle.correcta}){" "}
+                        {detalle.opciones.find(
+                          (opcion) => opcion.letra === detalle.correcta,
+                        )?.texto ?? ""}
                       </Text>
                     </View>
                   );
