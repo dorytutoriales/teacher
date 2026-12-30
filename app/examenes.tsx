@@ -222,41 +222,30 @@ const crearHTMLExamenPDF = (
   };
   const qr = crearSvgQR(JSON.stringify(contenidoQR));
 
-  const centrosColumnaIzquierda = [35, 47, 59, 71];
-  const centrosColumnaDerecha = [128, 140, 152, 164];
-
-  const etiquetasOpciones = [
-    ...centrosColumnaIzquierda.map(
+  // La cuadrícula de respuestas comparte la misma página A4 con las preguntas.
+  // Se utiliza una sola columna de hasta 50 reactivos para conservar una
+  // posición fija y facilitar la lectura OMR mediante los cuatro marcadores.
+  const centrosOpciones = [143, 153, 163, 173];
+  const etiquetasOpciones = centrosOpciones
+    .map(
       (centro, indice) =>
-        `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
-    ),
-    ...(preguntas.length > 25
-      ? centrosColumnaDerecha.map(
-          (centro, indice) =>
-            `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
-        )
-      : []),
-  ].join("");
+        `<div class="letra" style="left:${centro - 132 - 1.5}mm;">${LETRAS_OPCIONES[indice]}</div>`,
+    )
+    .join("");
 
   const circulos = preguntas
     .map((_, indicePregunta) => {
-      const columna = indicePregunta < 25 ? 0 : 1;
-      const fila = indicePregunta % 25;
-      const centroY = 87 + fila * 6.5;
-      const centros =
-        columna === 0 ? centrosColumnaIzquierda : centrosColumnaDerecha;
-      const posicionNumero = columna === 0 ? 18 : 111;
-
+      const centroY = 78 + indicePregunta * 3.7;
       const numero =
         `<div class="numero-pregunta" ` +
-        `style="left:${posicionNumero}mm;top:${centroY - 2.2}mm;">` +
+        `style="left:0mm;top:${centroY - 62 - 1.7}mm;">` +
         `${indicePregunta + 1}.</div>`;
 
-      const opciones = centros
+      const opciones = centrosOpciones
         .map(
           (centroX) =>
             `<div class="burbuja" ` +
-            `style="left:${centroX - 2.5}mm;top:${centroY - 2.5}mm;"></div>`,
+            `style="left:${centroX - 132 - 1.8}mm;top:${centroY - 62 - 1.8}mm;"></div>`,
         )
         .join("");
 
@@ -265,7 +254,11 @@ const crearHTMLExamenPDF = (
     .join("");
 
   const copiaExamen =
-    '<section class="examen-copia primera">' +
+    '<section class="examen-copia">' +
+    '<div class="marcador superior-izquierdo"></div>' +
+    '<div class="marcador superior-derecho"></div>' +
+    '<div class="marcador inferior-izquierdo"></div>' +
+    '<div class="marcador inferior-derecho"></div>' +
     '<div class="encabezado-examen">' +
     "<h1>Dory Teacher</h1>" +
     `<h2>${escaparHTML(examen.titulo)}</h2>` +
@@ -276,26 +269,20 @@ const crearHTMLExamenPDF = (
       ? `<div class="instrucciones"><strong>Instrucciones:</strong> ${escaparHTML(examen.instrucciones)}</div>`
       : "") +
     "</div>" +
-    `<div class="lista-preguntas">${preguntasHTML}</div>` +
-    '<div class="nota-examen">Escribe tu nombre completo en la hoja de respuestas y revisa tus respuestas antes de entregar.</div>' +
-    "</section>";
-
-  const hojaRespuestas =
-    '<section class="hoja-respuestas">' +
-    '<div class="marcador superior-izquierdo"></div>' +
-    '<div class="marcador superior-derecho"></div>' +
-    '<div class="marcador inferior-izquierdo"></div>' +
-    '<div class="marcador inferior-derecho"></div>' +
-    '<div class="titulo-hoja">HOJA DE RESPUESTAS</div>' +
-    `<div class="datos-hoja">${escaparHTML(nombreClase)}<br/>` +
-    `${escaparHTML(escuela)} · Grupo ${escaparHTML(grupo)}</div>` +
     '<div class="alumno-hoja"><strong>NOMBRE COMPLETO DEL ALUMNO:</strong><div class="linea-nombre"></div></div>' +
     `<div class="codigo-qr">${qr}</div>` +
     '<div class="texto-qr">Identificación del examen</div>' +
-    '<div class="instruccion-hoja">Escribe tu nombre completo en el espacio indicado. Después, rellena completamente un solo círculo por pregunta con lápiz o tinta oscura.</div>' +
+    '<div class="lista-preguntas">' +
+    '<div class="subtitulo-preguntas">PREGUNTAS</div>' +
+    preguntasHTML +
+    "</div>" +
+    '<aside class="panel-respuestas">' +
+    '<div class="titulo-hoja">HOJA DE RESPUESTAS</div>' +
+    '<div class="instruccion-hoja">Rellena un solo círculo por pregunta.</div>' +
     etiquetasOpciones +
     circulos +
-    '<div class="pie-hoja">No dobles la hoja. Mantén visibles los cuatro cuadros negros de las esquinas.</div>' +
+    "</aside>" +
+    '<div class="pie-hoja">Mantén visibles los cuatro cuadros negros. No dobles ni recortes esta hoja.</div>' +
     "</section>";
 
   return (
@@ -306,38 +293,37 @@ const crearHTMLExamenPDF = (
     "@page{size:210mm 297mm;margin:0;}" +
     "*{box-sizing:border-box;}" +
     "html,body{margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;color:#111827;}" +
-    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;position:relative;}" +
-    ".encabezado-examen{border-bottom:2px solid #2563eb;padding-bottom:8mm;margin-bottom:7mm;}" +
-    ".encabezado-examen h1{font-size:23pt;color:#2563eb;text-align:center;margin:0 0 3mm;font-weight:800;}" +
-    ".encabezado-examen h2{font-size:18pt;text-align:center;margin:0 0 5mm;}" +
-    ".encabezado-examen p{font-size:10.5pt;margin:2mm 0;}" +
-    ".instrucciones{font-size:10pt;line-height:1.45;margin-top:4mm;padding:3mm;background:#eff6ff;border-radius:2mm;}" +
-    ".pregunta{page-break-inside:avoid;break-inside:avoid;margin:0 0 6mm;}" +
-    ".enunciado{font-size:11pt;font-weight:700;line-height:1.45;margin-bottom:2mm;}" +
-    ".opciones{display:grid;grid-template-columns:1fr 1fr;gap:2mm 8mm;padding-left:5mm;}" +
-    ".opcion{font-size:10.5pt;line-height:1.4;}" +
-    ".nota-examen{font-size:9pt;color:#475569;margin-top:7mm;border-top:1px solid #cbd5e1;padding-top:3mm;}" +
-    ".hoja-respuestas{width:210mm;height:297mm;position:relative;overflow:hidden;page-break-before:always;break-before:page;background:#fff;}" +
+    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;position:relative;background:#fff;}" +
     ".marcador{position:absolute;width:8mm;height:8mm;background:#000;}" +
     ".superior-izquierdo{left:8mm;top:8mm;}" +
     ".superior-derecho{left:194mm;top:8mm;}" +
     ".inferior-izquierdo{left:8mm;top:281mm;}" +
     ".inferior-derecho{left:194mm;top:281mm;}" +
-    ".titulo-hoja{position:absolute;left:18mm;top:22mm;font-size:15pt;font-weight:800;color:#111827;}" +
-    ".datos-hoja{position:absolute;left:18mm;top:36mm;width:64mm;font-size:9pt;line-height:1.5;color:#334155;}" +
-    ".alumno-hoja{position:absolute;left:18mm;top:53mm;width:175mm;font-size:9pt;font-weight:700;}" +
-    ".linea-nombre{height:9mm;border-bottom:0.4mm solid #111;margin-top:1mm;width:100%;}" +
-    ".codigo-qr{position:absolute;left:145mm;top:21mm;width:35mm;height:35mm;}" +
-    ".codigo-qr svg{display:block;width:35mm;height:35mm;}" +
-    ".texto-qr{position:absolute;left:140mm;top:57mm;width:45mm;text-align:center;font-size:7pt;color:#475569;}" +
-    ".instruccion-hoja{position:absolute;left:18mm;top:69mm;width:175mm;font-size:8.5pt;color:#334155;}" +
-    ".letra{position:absolute;top:80mm;width:5mm;text-align:center;font-size:8pt;font-weight:700;}" +
-    ".numero-pregunta{position:absolute;width:12mm;height:5mm;font-size:8pt;font-weight:700;text-align:right;padding-right:2mm;line-height:5mm;}" +
-    ".burbuja{position:absolute;width:5mm;height:5mm;border:0.45mm solid #111;border-radius:50%;background:#fff;}" +
-    ".pie-hoja{position:absolute;left:18mm;top:258mm;width:175mm;font-size:7.5pt;color:#475569;text-align:center;}" +
+    ".encabezado-examen{width:100%;border-bottom:1.5px solid #2563eb;padding-bottom:3mm;margin-bottom:3mm;padding-right:48mm;}" +
+    ".encabezado-examen h1{font-size:16pt;color:#2563eb;text-align:left;margin:0 0 1mm;font-weight:800;}" +
+    ".encabezado-examen h2{font-size:13pt;text-align:left;margin:0 0 2mm;}" +
+    ".encabezado-examen p{font-size:8pt;margin:1mm 0;}" +
+    ".instrucciones{font-size:7.5pt;line-height:1.25;margin-top:2mm;padding:1.5mm;background:#eff6ff;border-radius:1mm;}" +
+    ".alumno-hoja{position:absolute;left:16mm;top:53mm;width:105mm;font-size:7.5pt;font-weight:700;}" +
+    ".linea-nombre{height:7mm;border-bottom:0.35mm solid #111;margin-top:1mm;width:100%;}" +
+    ".codigo-qr{position:absolute;right:18mm;top:18mm;width:27mm;height:27mm;}" +
+    ".codigo-qr svg{display:block;width:27mm;height:27mm;}" +
+    ".texto-qr{position:absolute;right:16mm;top:46mm;width:31mm;text-align:center;font-size:6pt;color:#475569;}" +
+    ".lista-preguntas{width:101mm;margin-top:17mm;padding-right:2mm;}" +
+    ".subtitulo-preguntas{font-size:9pt;font-weight:800;color:#1d4ed8;border-bottom:1px solid #cbd5e1;padding-bottom:1.5mm;margin-bottom:2mm;}" +
+    ".pregunta{break-inside:avoid;page-break-inside:avoid;margin:0 0 2.5mm;}" +
+    ".enunciado{font-size:7.6pt;font-weight:700;line-height:1.25;margin-bottom:0.8mm;}" +
+    ".opciones{display:grid;grid-template-columns:1fr 1fr;gap:0.5mm 2mm;padding-left:2mm;}" +
+    ".opcion{font-size:7pt;line-height:1.2;}" +
+    ".panel-respuestas{position:absolute;left:132mm;top:62mm;width:62mm;height:207mm;border-left:0.3mm solid #cbd5e1;}" +
+    ".titulo-hoja{font-size:8.5pt;font-weight:800;color:#111827;margin-bottom:2mm;}" +
+    ".instruccion-hoja{font-size:6.5pt;color:#334155;margin-bottom:2mm;}" +
+    ".letra{position:absolute;top:12mm;width:3mm;text-align:center;font-size:6pt;font-weight:700;}" +
+    ".numero-pregunta{position:absolute;width:9mm;height:3.4mm;font-size:6.3pt;font-weight:700;text-align:right;padding-right:1mm;line-height:3.4mm;}" +
+    ".burbuja{position:absolute;width:3.6mm;height:3.6mm;border:0.35mm solid #111;border-radius:50%;background:#fff;}" +
+    ".pie-hoja{position:absolute;left:16mm;bottom:12mm;width:178mm;font-size:6.5pt;color:#475569;text-align:center;border-top:0.25mm solid #cbd5e1;padding-top:2mm;}" +
     "</style></head><body>" +
     copiaExamen +
-    hojaRespuestas +
     "</body></html>"
   );
 };
@@ -992,11 +978,37 @@ export default function PantallaExamenes() {
         setAlumnoSeleccionadoId(alumno.id);
       }
 
+      // Limita el área de la imagen antes de decodificarla con jpeg-js.
+      // El ancho por sí solo no es suficiente: una foto vertical puede seguir
+      // superando el límite de megapíxeles aunque se reduzca a 1800 px de ancho.
+      const anchoOriginal = fotografia.width || 1;
+      const altoOriginal = fotografia.height || 1;
+      const maxPixeles = 2_800_000;
+      const factorReduccion = Math.min(
+        1,
+        Math.sqrt(maxPixeles / (anchoOriginal * altoOriginal)),
+      );
+      const anchoReducido = Math.max(
+        1,
+        Math.round(anchoOriginal * factorReduccion),
+      );
+      const altoReducido = Math.max(
+        1,
+        Math.round(altoOriginal * factorReduccion),
+      );
+
       const imagenReducida = await ImageManipulator.manipulateAsync(
         fotografia.uri,
-        [{ resize: { width: 1800 } }],
+        [
+          {
+            resize: {
+              width: anchoReducido,
+              height: altoReducido,
+            },
+          },
+        ],
         {
-          compress: 0.98,
+          compress: 0.92,
           format: ImageManipulator.SaveFormat.JPEG,
           base64: true,
         },

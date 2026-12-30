@@ -396,8 +396,8 @@ export const leerHojaRespuestasOMR = (
 
   const decodificada = decode(bytes, {
     useTArray: true,
-    maxResolutionInMP: 4,
-    maxMemoryUsageInMB: 128,
+    maxResolutionInMP: 3,
+    maxMemoryUsageInMB: 96,
   });
 
   const imagen = convertirImagenAGris(decodificada);
@@ -435,14 +435,14 @@ export const leerHojaRespuestasOMR = (
   const letras: Array<"A" | "B" | "C" | "D"> = ["A", "B", "C", "D"];
 
   for (let pregunta = 0; pregunta < totalPreguntas; pregunta += 1) {
-    const columna = pregunta < 25 ? 0 : 1;
-    const fila = pregunta % 25;
-    const centroY = 87 + fila * 6.5;
-    const primerCentroX = columna === 0 ? 35 : 128;
+    // Distribución vertical única: coincide con la hoja compacta que comparte
+    // página con las preguntas (50 filas, 3.7 mm entre centros).
+    const centroY = 78 + pregunta * 3.7;
+    const centrosX = [143, 153, 163, 173];
     const opcionesMarcadas: Array<"A" | "B" | "C" | "D"> = [];
 
     for (let opcion = 0; opcion < 4; opcion += 1) {
-      const centroX = primerCentroX + opcion * 12;
+      const centroX = centrosX[opcion];
       const promedioCirculo = obtenerPromedioGris(
         imagen,
         homografia,
