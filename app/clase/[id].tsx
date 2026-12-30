@@ -285,7 +285,7 @@ export default function PantallaClase() {
                   />
 
                   <Text className="ml-3 text-lg font-bold text-white">
-                    Roxanna examenes
+                    Examenes
                   </Text>
                 </Pressable>
               </Link>

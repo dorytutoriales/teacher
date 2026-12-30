@@ -1,29 +1,29 @@
 import {
-    eliminarExamen,
-    guardarExamen,
-    guardarResultadoExamen,
-    obtenerAlumnosParaExamen,
-    obtenerExamenesClase,
-    obtenerResultadosExamen,
-    type AlumnoExamen,
-    type ExamenGuardado,
-    type LetraOpcionExamen,
-    type PreguntaExamen,
-    type ResultadoExamenGuardado,
+  eliminarExamen,
+  guardarExamen,
+  guardarResultadoExamen,
+  obtenerAlumnosParaExamen,
+  obtenerExamenesClase,
+  obtenerResultadosExamen,
+  type AlumnoExamen,
+  type ExamenGuardado,
+  type LetraOpcionExamen,
+  type PreguntaExamen,
+  type ResultadoExamenGuardado,
 } from "@/lib/examenes";
 import { leerHojaRespuestasOMR, type RespuestaOMR } from "@/lib/omr";
 import {
-    faArrowLeft,
-    faBolt,
-    faCamera,
-    faCheck,
-    faFilePdf,
-    faMoon,
-    faPen,
-    faPlus,
-    faSun,
-    faTrash,
-    faXmark,
+  faArrowLeft,
+  faBolt,
+  faCamera,
+  faCheck,
+  faFilePdf,
+  faMoon,
+  faPen,
+  faPlus,
+  faSun,
+  faTrash,
+  faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -37,16 +37,16 @@ import { useColorScheme } from "nativewind";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    KeyboardAvoidingView,
-    Modal,
-    Platform,
-    Pressable,
-    ScrollView,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -698,7 +698,7 @@ export default function PantallaExamenes() {
   };
 
   const exportarExamenPDF = async (examen: ExamenGuardado) => {
-    if (exportandoId) {
+    if (exportandoId !== null) {
       return;
     }
 
@@ -728,14 +728,8 @@ export default function PantallaExamenes() {
     setExportandoId(examen.id);
 
     try {
-      const disponible = await Sharing.isAvailableAsync();
-
-      if (!disponible) {
-        throw new Error(
-          "La opción para compartir archivos no está disponible.",
-        );
-      }
-
+      // Primero se construye el documento. No se debe comprobar la disponibilidad
+      // de Sharing antes de crear el archivo, porque eso puede impedir la exportación.
       const html = crearHTMLExamenPDF(
         examen,
         alumnos,
@@ -745,6 +739,11 @@ export default function PantallaExamenes() {
         idClase,
       );
 
+      if (!html || html.trim().length === 0) {
+        throw new Error("No fue posible preparar el contenido del examen.");
+      }
+
+      // printToFileAsync genera el PDF en el almacenamiento temporal de la app.
       const archivo = await Print.printToFileAsync({
         html,
         width: 595,
@@ -757,17 +756,42 @@ export default function PantallaExamenes() {
         },
       });
 
-      await Sharing.shareAsync(archivo.uri, {
-        mimeType: "application/pdf",
-        dialogTitle: `Examen ${examen.titulo}`,
-      });
+      if (!archivo?.uri || !archivo.uri.toLowerCase().endsWith(".pdf")) {
+        throw new Error(
+          "El documento no se generó correctamente. Intenta nuevamente.",
+        );
+      }
+
+      // La creación del PDF y la apertura del menú para compartir se manejan
+      // por separado: un fallo al compartir no debe indicar que falló el PDF.
+      try {
+        await Sharing.shareAsync(archivo.uri, {
+          mimeType: "application/pdf",
+          dialogTitle: `Examen ${examen.titulo}`,
+          UTI: "com.adobe.pdf",
+        });
+      } catch (errorCompartir) {
+        console.error(
+          "El PDF se creó, pero no se pudo compartir:",
+          errorCompartir,
+        );
+
+        Alert.alert(
+          "PDF creado",
+          `El examen se generó correctamente, pero no se pudo abrir el menú para compartirlo. Intenta nuevamente.\n\nDetalle: ${
+            errorCompartir instanceof Error
+              ? errorCompartir.message
+              : "No fue posible compartir el archivo."
+          }`,
+        );
+      }
     } catch (error) {
-      console.error("Error al exportar el examen:", error);
+      console.error("Error al generar el PDF del examen:", error);
       Alert.alert(
         "Error de exportación",
         error instanceof Error
           ? error.message
-          : "No fue posible generar el PDF del examen.",
+          : "No fue posible generar el PDF del examen. Cierra otras ventanas e inténtalo nuevamente.",
       );
     } finally {
       setExportandoId(null);
