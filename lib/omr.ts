@@ -83,7 +83,9 @@ const convertirImagenAGris = (imagen: {
     const verde = imagen.data[posicion + 1];
     const azul = imagen.data[posicion + 2];
 
-    gris[indice] = Math.round(0.299 * rojo + 0.587 * verde + 0.114 * azul);
+    // Aproximación entera de luminancia: evita operaciones de coma flotante
+    // en cada píxel y conserva una escala de grises adecuada para OMR.
+    gris[indice] = (77 * rojo + 150 * verde + 29 * azul) >> 8;
   }
 
   return {
@@ -396,8 +398,8 @@ export const leerHojaRespuestasOMR = (
 
   const decodificada = decode(bytes, {
     useTArray: true,
-    maxResolutionInMP: 3,
-    maxMemoryUsageInMB: 96,
+    maxResolutionInMP: 2,
+    maxMemoryUsageInMB: 64,
   });
 
   const imagen = convertirImagenAGris(decodificada);
@@ -407,7 +409,7 @@ export const leerHojaRespuestasOMR = (
   const homografia = calcularHomografia([
     {
       // Coordenadas físicas de los centros de los marcadores del panel:
-      // x=136/190 mm y y=66/265 mm en el PDF A4.
+      // Centros superiores: x=136/190 mm, y=66 mm en el PDF A4.
       x: 136,
       y: 66,
       u: marcadores.superiorIzquierdo.centroX,
@@ -421,13 +423,13 @@ export const leerHojaRespuestasOMR = (
     },
     {
       x: 136,
-      y: 265,
+      y: Math.max(78 + (totalPreguntas - 1) * 3.7 + 8, 150),
       u: marcadores.inferiorIzquierdo.centroX,
       v: marcadores.inferiorIzquierdo.centroY,
     },
     {
       x: 190,
-      y: 265,
+      y: Math.max(78 + (totalPreguntas - 1) * 3.7 + 8, 150),
       u: marcadores.inferiorDerecho.centroX,
       v: marcadores.inferiorDerecho.centroY,
     },
@@ -437,8 +439,7 @@ export const leerHojaRespuestasOMR = (
   const letras: Array<"A" | "B" | "C" | "D"> = ["A", "B", "C", "D"];
 
   for (let pregunta = 0; pregunta < totalPreguntas; pregunta += 1) {
-    // Distribución vertical única: coincide con la hoja compacta que comparte
-    // página con las preguntas (50 filas, 3.7 mm entre centros).
+    // Distribución vertical: coincide con las filas del PDF.
     const centroY = 78 + pregunta * 3.7;
     const centrosX = [143, 153, 163, 173];
     const opcionesMarcadas: Array<"A" | "B" | "C" | "D"> = [];

@@ -222,9 +222,16 @@ const crearHTMLExamenPDF = (
   const qr = crearSvgQR(JSON.stringify(contenidoQR));
 
   // La cuadrícula de respuestas comparte la misma página A4 con las preguntas.
-  // Se utiliza una sola columna de hasta 50 reactivos para conservar una
-  // posición fija y facilitar la lectura OMR mediante los cuatro marcadores.
+  // Los marcadores inferiores se colocan debajo de la última fila de círculos,
+  // por lo que su posición se adapta al número real de preguntas.
   const centrosOpciones = [143, 153, 163, 173];
+  const centroYInicial = 78;
+  const separacionPreguntas = 3.7;
+  const centroYUltimaPregunta =
+    centroYInicial + (preguntas.length - 1) * separacionPreguntas;
+  // Mantiene una separación geométrica mínima para que el lector pueda
+  // localizar las cuatro esquinas incluso en exámenes con pocas preguntas.
+  const centroYMarcadorInferior = Math.max(centroYUltimaPregunta + 8, 150);
   const etiquetasOpciones = centrosOpciones
     .map(
       (centro, indice) =>
@@ -234,7 +241,7 @@ const crearHTMLExamenPDF = (
 
   const circulos = preguntas
     .map((_, indicePregunta) => {
-      const centroY = 78 + indicePregunta * 3.7;
+      const centroY = centroYInicial + indicePregunta * separacionPreguntas;
       const numero =
         `<div class="numero-pregunta" ` +
         `style="left:0mm;top:${centroY - 62 - 1.7}mm;">` +
@@ -256,8 +263,8 @@ const crearHTMLExamenPDF = (
     '<section class="examen-copia">' +
     '<div class="marcador superior-izquierdo"></div>' +
     '<div class="marcador superior-derecho"></div>' +
-    '<div class="marcador inferior-izquierdo"></div>' +
-    '<div class="marcador inferior-derecho"></div>' +
+    `<div class="marcador inferior-izquierdo" style="top:${centroYMarcadorInferior - 4}mm;"></div>` +
+    `<div class="marcador inferior-derecho" style="top:${centroYMarcadorInferior - 4}mm;"></div>` +
     '<div class="encabezado-examen">' +
     "<h1>Dory Teacher</h1>" +
     `<h2>${escaparHTML(examen.titulo)}</h2>` +
@@ -275,7 +282,7 @@ const crearHTMLExamenPDF = (
     '<div class="subtitulo-preguntas">PREGUNTAS</div>' +
     preguntasHTML +
     "</div>" +
-    '<aside class="panel-respuestas">' +
+    `<aside class="panel-respuestas" style="height:${centroYMarcadorInferior + 4 - 62}mm;">` +
     '<div class="titulo-hoja">HOJA DE RESPUESTAS</div>' +
     '<div class="instruccion-hoja">Rellena un solo círculo por pregunta.</div>' +
     etiquetasOpciones +
@@ -297,8 +304,9 @@ const crearHTMLExamenPDF = (
     // Los cuatro marcadores ahora delimitan exclusivamente la hoja de respuestas.
     ".superior-izquierdo{left:132mm;top:62mm;}" +
     ".superior-derecho{left:186mm;top:62mm;}" +
-    ".inferior-izquierdo{left:132mm;top:261mm;}" +
-    ".inferior-derecho{left:186mm;top:261mm;}" +
+    // La fila inferior se posiciona dinámicamente debajo del último reactivo.
+    ".inferior-izquierdo{left:132mm;}" +
+    ".inferior-derecho{left:186mm;}" +
     ".encabezado-examen{width:100%;border-bottom:1.5px solid #2563eb;padding-bottom:3mm;margin-bottom:3mm;padding-right:48mm;}" +
     ".encabezado-examen h1{font-size:16pt;color:#2563eb;text-align:left;margin:0 0 1mm;font-weight:800;}" +
     ".encabezado-examen h2{font-size:13pt;text-align:left;margin:0 0 2mm;}" +
@@ -316,8 +324,9 @@ const crearHTMLExamenPDF = (
     ".opciones{display:grid;grid-template-columns:1fr 1fr;gap:0.5mm 2mm;padding-left:2mm;}" +
     ".opcion{font-size:7pt;line-height:1.2;}" +
     ".panel-respuestas{position:absolute;left:132mm;top:62mm;width:62mm;height:207mm;border-left:0.3mm solid #cbd5e1;}" +
-    ".titulo-hoja{font-size:8.5pt;font-weight:800;color:#111827;margin-bottom:2mm;}" +
-    ".instruccion-hoja{font-size:6.5pt;color:#334155;margin-bottom:2mm;}" +
+    // El encabezado queda centrado en el espacio libre entre los marcadores superiores.
+    ".titulo-hoja{position:absolute;left:8.5mm;top:0mm;width:45mm;text-align:center;font-size:8.5pt;line-height:3.5mm;font-weight:800;color:#111827;margin:0;}" +
+    ".instruccion-hoja{position:absolute;left:8.5mm;top:4mm;width:45mm;text-align:center;font-size:6.2pt;line-height:2.8mm;color:#334155;margin:0;}" +
     ".letra{position:absolute;top:12mm;width:3mm;text-align:center;font-size:6pt;font-weight:700;}" +
     ".numero-pregunta{position:absolute;width:9mm;height:3.4mm;font-size:6.3pt;font-weight:700;text-align:right;padding-right:1mm;line-height:3.4mm;}" +
     ".burbuja{position:absolute;width:3.6mm;height:3.6mm;border:0.35mm solid #111;border-radius:50%;background:#fff;}" +
@@ -901,7 +910,7 @@ export default function PantallaExamenes() {
       // El usuario coloca únicamente la sección de respuestas dentro del marco.
       // Los cuatro marcadores de referencia están impresos alrededor de ese panel.
       const fotografia = await cameraRef.current.takePictureAsync({
-        quality: 1,
+        quality: 0.85,
         skipProcessing: false,
       });
 
@@ -912,7 +921,9 @@ export default function PantallaExamenes() {
       // Mantiene el límite de megapíxeles para evitar que jpeg-js exceda memoria.
       const anchoOriginal = fotografia.width || 1;
       const altoOriginal = fotografia.height || 1;
-      const maxPixeles = 2_800_000;
+      // Para una hoja encuadrada de cerca, 1.8 MP conserva detalle suficiente
+      // en los círculos y reduce notablemente el tiempo de decodificación OMR.
+      const maxPixeles = 1_800_000;
       const factorReduccion = Math.min(
         1,
         Math.sqrt(maxPixeles / (anchoOriginal * altoOriginal)),
@@ -937,7 +948,7 @@ export default function PantallaExamenes() {
           },
         ],
         {
-          compress: 0.95,
+          compress: 0.82,
           format: ImageManipulator.SaveFormat.JPEG,
           base64: true,
         },
@@ -946,8 +957,6 @@ export default function PantallaExamenes() {
       if (!imagenReducida.base64) {
         throw new Error("No fue posible preparar la imagen para su lectura.");
       }
-
-      await new Promise<void>((resolver) => setTimeout(resolver, 80));
 
       const respuestas = leerHojaRespuestasOMR(
         imagenReducida.base64,
