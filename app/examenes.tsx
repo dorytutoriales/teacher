@@ -33,6 +33,7 @@ import * as Print from "expo-print";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import * as Sharing from "expo-sharing";
 import { StatusBar } from "expo-status-bar";
+import { extractTextFromImage } from "expo-text-extractor";
 import { useColorScheme } from "nativewind";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -187,7 +188,6 @@ const crearSvgQR = (valor: string) => {
 
 const crearHTMLExamenPDF = (
   examen: ExamenGuardado,
-  alumnos: AlumnoExamen[],
   nombreClase: string,
   escuela: string,
   grupo: string,
@@ -214,94 +214,89 @@ const crearHTMLExamenPDF = (
     })
     .join("");
 
-  const copiasHTML = alumnos
-    .map((alumno, indiceAlumno) => {
-      const contenidoQR: QRExamen = {
-        v: 1,
-        e: examen.id,
-        c: idClase,
-        a: alumno.id,
-      };
+  const contenidoQR: QRExamen = {
+    v: 1,
+    e: examen.id,
+    c: idClase,
+    a: "",
+  };
+  const qr = crearSvgQR(JSON.stringify(contenidoQR));
 
-      const qr = crearSvgQR(JSON.stringify(contenidoQR));
+  const centrosColumnaIzquierda = [35, 47, 59, 71];
+  const centrosColumnaDerecha = [128, 140, 152, 164];
 
-      const centrosColumnaIzquierda = [35, 47, 59, 71];
-      const centrosColumnaDerecha = [128, 140, 152, 164];
-
-      const etiquetasOpciones = [
-        ...centrosColumnaIzquierda.map(
+  const etiquetasOpciones = [
+    ...centrosColumnaIzquierda.map(
+      (centro, indice) =>
+        `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
+    ),
+    ...(preguntas.length > 25
+      ? centrosColumnaDerecha.map(
           (centro, indice) =>
             `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
-        ),
-        ...(preguntas.length > 25
-          ? centrosColumnaDerecha.map(
-              (centro, indice) =>
-                `<div class="letra" style="left:${centro - 1}mm;">${LETRAS_OPCIONES[indice]}</div>`,
-            )
-          : []),
-      ].join("");
+        )
+      : []),
+  ].join("");
 
-      const circulos = preguntas
-        .map((_, indicePregunta) => {
-          const columna = indicePregunta < 25 ? 0 : 1;
-          const fila = indicePregunta % 25;
-          const centroY = 87 + fila * 6.5;
-          const centros =
-            columna === 0 ? centrosColumnaIzquierda : centrosColumnaDerecha;
-          const posicionNumero = columna === 0 ? 18 : 111;
+  const circulos = preguntas
+    .map((_, indicePregunta) => {
+      const columna = indicePregunta < 25 ? 0 : 1;
+      const fila = indicePregunta % 25;
+      const centroY = 87 + fila * 6.5;
+      const centros =
+        columna === 0 ? centrosColumnaIzquierda : centrosColumnaDerecha;
+      const posicionNumero = columna === 0 ? 18 : 111;
 
-          const numero =
-            `<div class="numero-pregunta" ` +
-            `style="left:${posicionNumero}mm;top:${centroY - 2.2}mm;">` +
-            `${indicePregunta + 1}.</div>`;
+      const numero =
+        `<div class="numero-pregunta" ` +
+        `style="left:${posicionNumero}mm;top:${centroY - 2.2}mm;">` +
+        `${indicePregunta + 1}.</div>`;
 
-          const opciones = centros
-            .map(
-              (centroX) =>
-                `<div class="burbuja" ` +
-                `style="left:${centroX - 2.5}mm;top:${centroY - 2.5}mm;"></div>`,
-            )
-            .join("");
-
-          return numero + opciones;
-        })
+      const opciones = centros
+        .map(
+          (centroX) =>
+            `<div class="burbuja" ` +
+            `style="left:${centroX - 2.5}mm;top:${centroY - 2.5}mm;"></div>`,
+        )
         .join("");
 
-      return (
-        `<section class="examen-copia ${indiceAlumno === 0 ? "primera" : ""}">` +
-        '<div class="encabezado-examen">' +
-        "<h1>Dory Teacher</h1>" +
-        `<h2>${escaparHTML(examen.titulo)}</h2>` +
-        `<p><strong>Asignatura:</strong> ${escaparHTML(nombreClase)}</p>` +
-        `<p><strong>Escuela:</strong> ${escaparHTML(escuela)} &nbsp; ` +
-        `<strong>Grupo:</strong> ${escaparHTML(grupo)}</p>` +
-        `<p><strong>Alumno:</strong> ${escaparHTML(alumno.nombre)}</p>` +
-        (examen.instrucciones
-          ? `<div class="instrucciones"><strong>Instrucciones:</strong> ${escaparHTML(examen.instrucciones)}</div>`
-          : "") +
-        "</div>" +
-        `<div class="lista-preguntas">${preguntasHTML}</div>` +
-        '<div class="nota-examen">Revisa tus respuestas antes de entregar el examen.</div>' +
-        "</section>" +
-        '<section class="hoja-respuestas">' +
-        '<div class="marcador superior-izquierdo"></div>' +
-        '<div class="marcador superior-derecho"></div>' +
-        '<div class="marcador inferior-izquierdo"></div>' +
-        '<div class="marcador inferior-derecho"></div>' +
-        '<div class="titulo-hoja">HOJA DE RESPUESTAS</div>' +
-        `<div class="datos-hoja">${escaparHTML(nombreClase)}<br/>` +
-        `${escaparHTML(escuela)} · Grupo ${escaparHTML(grupo)}</div>` +
-        `<div class="alumno-hoja">Alumno: ${escaparHTML(alumno.nombre)}</div>` +
-        `<div class="codigo-qr">${qr}</div>` +
-        '<div class="texto-qr">Código de identificación</div>' +
-        '<div class="instruccion-hoja">Rellena completamente un solo círculo por pregunta. Usa lápiz o tinta oscura.</div>' +
-        etiquetasOpciones +
-        circulos +
-        '<div class="pie-hoja">No dobles la hoja. Mantén visibles los cuatro cuadros negros de las esquinas.</div>' +
-        "</section>"
-      );
+      return numero + opciones;
     })
     .join("");
+
+  const copiaExamen =
+    '<section class="examen-copia primera">' +
+    '<div class="encabezado-examen">' +
+    "<h1>Dory Teacher</h1>" +
+    `<h2>${escaparHTML(examen.titulo)}</h2>` +
+    `<p><strong>Asignatura:</strong> ${escaparHTML(nombreClase)}</p>` +
+    `<p><strong>Escuela:</strong> ${escaparHTML(escuela)} &nbsp; ` +
+    `<strong>Grupo:</strong> ${escaparHTML(grupo)}</p>` +
+    (examen.instrucciones
+      ? `<div class="instrucciones"><strong>Instrucciones:</strong> ${escaparHTML(examen.instrucciones)}</div>`
+      : "") +
+    "</div>" +
+    `<div class="lista-preguntas">${preguntasHTML}</div>` +
+    '<div class="nota-examen">Escribe tu nombre completo en la hoja de respuestas y revisa tus respuestas antes de entregar.</div>' +
+    "</section>";
+
+  const hojaRespuestas =
+    '<section class="hoja-respuestas">' +
+    '<div class="marcador superior-izquierdo"></div>' +
+    '<div class="marcador superior-derecho"></div>' +
+    '<div class="marcador inferior-izquierdo"></div>' +
+    '<div class="marcador inferior-derecho"></div>' +
+    '<div class="titulo-hoja">HOJA DE RESPUESTAS</div>' +
+    `<div class="datos-hoja">${escaparHTML(nombreClase)}<br/>` +
+    `${escaparHTML(escuela)} · Grupo ${escaparHTML(grupo)}</div>` +
+    '<div class="alumno-hoja"><strong>NOMBRE COMPLETO DEL ALUMNO:</strong><div class="linea-nombre"></div></div>' +
+    `<div class="codigo-qr">${qr}</div>` +
+    '<div class="texto-qr">Identificación del examen</div>' +
+    '<div class="instruccion-hoja">Escribe tu nombre completo en el espacio indicado. Después, rellena completamente un solo círculo por pregunta con lápiz o tinta oscura.</div>' +
+    etiquetasOpciones +
+    circulos +
+    '<div class="pie-hoja">No dobles la hoja. Mantén visibles los cuatro cuadros negros de las esquinas.</div>' +
+    "</section>";
 
   return (
     '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/>' +
@@ -311,8 +306,7 @@ const crearHTMLExamenPDF = (
     "@page{size:210mm 297mm;margin:0;}" +
     "*{box-sizing:border-box;}" +
     "html,body{margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;color:#111827;}" +
-    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;page-break-before:always;break-before:page;position:relative;}" +
-    ".examen-copia.primera{page-break-before:auto;break-before:auto;}" +
+    ".examen-copia{width:210mm;min-height:297mm;padding:15mm 16mm;position:relative;}" +
     ".encabezado-examen{border-bottom:2px solid #2563eb;padding-bottom:8mm;margin-bottom:7mm;}" +
     ".encabezado-examen h1{font-size:23pt;color:#2563eb;text-align:center;margin:0 0 3mm;font-weight:800;}" +
     ".encabezado-examen h2{font-size:18pt;text-align:center;margin:0 0 5mm;}" +
@@ -329,21 +323,82 @@ const crearHTMLExamenPDF = (
     ".superior-derecho{left:194mm;top:8mm;}" +
     ".inferior-izquierdo{left:8mm;top:281mm;}" +
     ".inferior-derecho{left:194mm;top:281mm;}" +
-    ".titulo-hoja{position:absolute;left:18mm;top:25mm;font-size:15pt;font-weight:800;color:#111827;}" +
-    ".datos-hoja{position:absolute;left:18mm;top:39mm;width:64mm;font-size:9pt;line-height:1.5;color:#334155;}" +
-    ".alumno-hoja{position:absolute;left:18mm;top:57mm;width:65mm;font-size:10pt;font-weight:700;}" +
-    ".codigo-qr{position:absolute;left:86mm;top:25mm;width:40mm;height:40mm;}" +
-    ".codigo-qr svg{display:block;width:40mm;height:40mm;}" +
-    ".texto-qr{position:absolute;left:84mm;top:66mm;width:44mm;text-align:center;font-size:7pt;color:#475569;}" +
-    ".instruccion-hoja{position:absolute;left:18mm;top:74mm;width:175mm;font-size:8.5pt;color:#334155;}" +
+    ".titulo-hoja{position:absolute;left:18mm;top:22mm;font-size:15pt;font-weight:800;color:#111827;}" +
+    ".datos-hoja{position:absolute;left:18mm;top:36mm;width:64mm;font-size:9pt;line-height:1.5;color:#334155;}" +
+    ".alumno-hoja{position:absolute;left:18mm;top:53mm;width:175mm;font-size:9pt;font-weight:700;}" +
+    ".linea-nombre{height:9mm;border-bottom:0.4mm solid #111;margin-top:1mm;width:100%;}" +
+    ".codigo-qr{position:absolute;left:145mm;top:21mm;width:35mm;height:35mm;}" +
+    ".codigo-qr svg{display:block;width:35mm;height:35mm;}" +
+    ".texto-qr{position:absolute;left:140mm;top:57mm;width:45mm;text-align:center;font-size:7pt;color:#475569;}" +
+    ".instruccion-hoja{position:absolute;left:18mm;top:69mm;width:175mm;font-size:8.5pt;color:#334155;}" +
     ".letra{position:absolute;top:80mm;width:5mm;text-align:center;font-size:8pt;font-weight:700;}" +
     ".numero-pregunta{position:absolute;width:12mm;height:5mm;font-size:8pt;font-weight:700;text-align:right;padding-right:2mm;line-height:5mm;}" +
     ".burbuja{position:absolute;width:5mm;height:5mm;border:0.45mm solid #111;border-radius:50%;background:#fff;}" +
     ".pie-hoja{position:absolute;left:18mm;top:258mm;width:175mm;font-size:7.5pt;color:#475569;text-align:center;}" +
     "</style></head><body>" +
-    copiasHTML +
+    copiaExamen +
+    hojaRespuestas +
     "</body></html>"
   );
+};
+
+const normalizarTextoNombre = (valor: string) =>
+  valor
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("es-MX")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const calcularSimilitudTexto = (a: string, b: string) => {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.includes(b) || b.includes(a)) {
+    return Math.min(a.length, b.length) / Math.max(a.length, b.length);
+  }
+
+  const anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const actual = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      actual[j] = Math.min(
+        actual[j - 1] + 1,
+        anterior[j] + 1,
+        anterior[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    for (let j = 0; j <= b.length; j += 1) anterior[j] = actual[j];
+  }
+  return 1 - anterior[b.length] / Math.max(a.length, b.length);
+};
+
+const identificarAlumnoPorOCR = (
+  textosOCR: string[],
+  alumnos: AlumnoExamen[],
+) => {
+  const lineas = textosOCR
+    .map(normalizarTextoNombre)
+    .filter((linea) => linea.length >= 4);
+
+  let mejorCoincidencia: { alumno: AlumnoExamen; puntuacion: number } | null =
+    null;
+
+  for (const alumno of alumnos) {
+    const nombre = normalizarTextoNombre(alumno.nombre);
+    if (!nombre) continue;
+
+    for (const linea of lineas) {
+      const puntuacion = calcularSimilitudTexto(linea, nombre);
+      if (!mejorCoincidencia || puntuacion > mejorCoincidencia.puntuacion) {
+        mejorCoincidencia = { alumno, puntuacion };
+      }
+    }
+  }
+
+  return mejorCoincidencia && mejorCoincidencia.puntuacion >= 0.72
+    ? mejorCoincidencia.alumno
+    : null;
 };
 
 const crearDetalleResultado = (
@@ -444,6 +499,7 @@ export default function PantallaExamenes() {
     useState<ExamenGuardado | null>(null);
   const [qrProcesado, setQrProcesado] = useState(false);
   const [qrError, setQrError] = useState("");
+  const [autoEscaneoPendiente, setAutoEscaneoPendiente] = useState(false);
   const [alumnoSeleccionadoId, setAlumnoSeleccionadoId] = useState("");
   const [selectorAlumnoVisible, setSelectorAlumnoVisible] = useState(false);
   const [linterna, setLinterna] = useState(false);
@@ -702,14 +758,6 @@ export default function PantallaExamenes() {
       return;
     }
 
-    if (alumnos.length === 0) {
-      Alert.alert(
-        "No hay alumnos",
-        "Agrega alumnos a esta clase antes de generar el PDF personalizado. Cada hoja de respuestas tendrá un código QR para identificar al alumno.",
-      );
-      return;
-    }
-
     const preguntasDelExamen = leerPreguntasExamen(examen);
 
     if (preguntasDelExamen.length === 0) {
@@ -732,7 +780,6 @@ export default function PantallaExamenes() {
       // de Sharing antes de crear el archivo, porque eso puede impedir la exportación.
       const html = crearHTMLExamenPDF(
         examen,
-        alumnos,
         nombreClase,
         escuela,
         grupo,
@@ -809,14 +856,6 @@ export default function PantallaExamenes() {
       return;
     }
 
-    if (alumnos.length === 0) {
-      Alert.alert(
-        "No hay alumnos",
-        "Agrega alumnos a esta clase antes de revisar exámenes.",
-      );
-      return;
-    }
-
     if (!permisoCamara?.granted) {
       const permisoSolicitado = await solicitarPermisoCamara();
 
@@ -834,6 +873,7 @@ export default function PantallaExamenes() {
     setQrError("");
     setAlumnoSeleccionadoId("");
     setSelectorAlumnoVisible(false);
+    setAutoEscaneoPendiente(false);
     setLinterna(false);
     setCamaraLista(false);
     setModalEscanerVisible(true);
@@ -850,6 +890,7 @@ export default function PantallaExamenes() {
     setQrError("");
     setAlumnoSeleccionadoId("");
     setSelectorAlumnoVisible(false);
+    setAutoEscaneoPendiente(false);
     setCamaraLista(false);
   };
 
@@ -866,25 +907,18 @@ export default function PantallaExamenes() {
       if (
         contenido.v !== 1 ||
         contenido.e !== examenEscaneando.id ||
-        contenido.c !== idClase ||
-        typeof contenido.a !== "string"
+        contenido.c !== idClase
       ) {
         throw new Error(
           "Este código QR no pertenece al examen o a la clase seleccionada.",
         );
       }
 
-      const alumno = alumnos.find((elemento) => elemento.id === contenido.a);
-
-      if (!alumno) {
-        throw new Error(
-          "El alumno del código QR ya no está registrado en esta clase.",
-        );
-      }
-
-      setAlumnoSeleccionadoId(alumno.id);
+      setAlumnoSeleccionadoId("");
       setQrError("");
+      setAutoEscaneoPendiente(true);
     } catch (error) {
+      setQrProcesado(false);
       setQrError(
         error instanceof Error
           ? error.message
@@ -898,32 +932,11 @@ export default function PantallaExamenes() {
     setSelectorAlumnoVisible(false);
     setQrProcesado(true);
     setQrError("");
+    setAutoEscaneoPendiente(true);
   };
 
   const capturarYCalificar = async () => {
-    if (!examenEscaneando) {
-      return;
-    }
-
-    if (!alumnoSeleccionadoId) {
-      Alert.alert(
-        "Identifica al alumno",
-        "Escanea el código QR de la hoja o selecciona al alumno manualmente.",
-      );
-      return;
-    }
-
-    if (!camaraLista || !cameraRef.current) {
-      Alert.alert("Cámara no lista", "Espera a que la cámara esté preparada.");
-      return;
-    }
-
-    const alumno = alumnos.find(
-      (elemento) => elemento.id === alumnoSeleccionadoId,
-    );
-
-    if (!alumno) {
-      Alert.alert("Alumno no encontrado", "Selecciona nuevamente al alumno.");
+    if (!examenEscaneando || !camaraLista || !cameraRef.current) {
       return;
     }
 
@@ -932,25 +945,58 @@ export default function PantallaExamenes() {
         "Examen vacío",
         "Este examen no tiene preguntas para revisar.",
       );
+      setAutoEscaneoPendiente(false);
       return;
     }
 
+    setAutoEscaneoPendiente(false);
     setProcesando(true);
 
     try {
       const fotografia = await cameraRef.current.takePictureAsync({
-        quality: 0.95,
+        quality: 1,
+        skipProcessing: false,
       });
 
       if (!fotografia?.uri) {
         throw new Error("No fue posible capturar la fotografía de la hoja.");
       }
 
+      let alumno = alumnos.find(
+        (elemento) => elemento.id === alumnoSeleccionadoId,
+      );
+
+      // Si no se eligió manualmente, ML Kit lee el nombre escrito en la hoja.
+      if (!alumno) {
+        let textosOCR: string[] = [];
+        try {
+          textosOCR = await extractTextFromImage(fotografia.uri);
+        } catch (errorOCR) {
+          console.error("Error al reconocer el nombre con ML Kit:", errorOCR);
+        }
+
+        const alumnoOCR = identificarAlumnoPorOCR(textosOCR, alumnos);
+
+        if (!alumnoOCR) {
+          const textoLeido = textosOCR.join(" · ").slice(0, 180);
+          setSelectorAlumnoVisible(true);
+          setQrError(
+            textoLeido
+              ? `No pude relacionar con seguridad el nombre leído (${textoLeido}). Selecciona al alumno para continuar.`
+              : "No pude leer el nombre escrito. Selecciona al alumno para continuar.",
+          );
+          return;
+        }
+
+        alumno = alumnoOCR;
+        setAlumnoSeleccionadoId(alumno.id);
+      }
+
       const imagenReducida = await ImageManipulator.manipulateAsync(
         fotografia.uri,
-        [{ resize: { width: 1200 } }],
+        [{ resize: { width: 1800 } }],
         {
-          compress: 0.95,
+          compress: 0.98,
           format: ImageManipulator.SaveFormat.JPEG,
           base64: true,
         },
@@ -960,8 +1006,7 @@ export default function PantallaExamenes() {
         throw new Error("No fue posible preparar la imagen para su lectura.");
       }
 
-      // Permite que el indicador de procesamiento se pinte antes de leer los píxeles.
-      await new Promise<void>((resolver) => setTimeout(resolver, 80));
+      await new Promise<void>((resolver) => setTimeout(resolver, 60));
 
       const respuestas = leerHojaRespuestasOMR(
         imagenReducida.base64,
@@ -1012,6 +1057,29 @@ export default function PantallaExamenes() {
       setProcesando(false);
     }
   };
+
+  useEffect(() => {
+    if (
+      autoEscaneoPendiente &&
+      modalEscanerVisible &&
+      camaraLista &&
+      !procesando
+    ) {
+      const temporizador = setTimeout(() => {
+        void capturarYCalificar();
+      }, 350);
+
+      return () => clearTimeout(temporizador);
+    }
+    return undefined;
+  }, [
+    autoEscaneoPendiente,
+    modalEscanerVisible,
+    camaraLista,
+    procesando,
+    alumnoSeleccionadoId,
+    capturarYCalificar,
+  ]);
 
   const abrirHistorialResultados = async (examen: ExamenGuardado) => {
     setExamenHistorial(examen);
@@ -1335,9 +1403,9 @@ export default function PantallaExamenes() {
 
             <View className="mt-6 rounded-xl bg-blue-50 p-3 dark:bg-slate-900">
               <Text className="text-xs leading-5 text-blue-800 dark:text-blue-200">
-                El PDF genera una copia del examen y una hoja de respuestas con
-                QR para cada alumno. La cámara identifica al alumno y lee los
-                círculos marcados para calcular sus aciertos.
+                El PDF genera un solo examen para toda la clase. Cada alumno
+                escribe su nombre en la hoja de respuestas; al escanear el QR,
+                DoryTeacher reconoce el nombre y califica automáticamente.
               </Text>
             </View>
           </View>
@@ -1664,7 +1732,8 @@ export default function PantallaExamenes() {
                 <View className="absolute left-5 right-5 top-8 rounded-xl bg-black/65 px-3 py-2">
                   <Text className="text-center text-xs font-semibold text-white">
                     Coloca la hoja completa dentro del marco. Mantén visibles
-                    los cuatro cuadros negros y el código QR.
+                    los cuatro cuadros negros y el QR. Al detectarlo, se tomará
+                    la fotografía automáticamente.
                   </Text>
                 </View>
               </>
@@ -1681,7 +1750,7 @@ export default function PantallaExamenes() {
             {alumnoSeleccionado ? (
               <View className="mb-3 rounded-xl bg-emerald-950 px-3 py-2">
                 <Text className="text-center text-xs text-emerald-200">
-                  Alumno identificado
+                  Alumno identificado por nombre
                 </Text>
                 <Text className="mt-1 text-center text-sm font-extrabold text-white">
                   {alumnoSeleccionado.nombre}
@@ -1689,7 +1758,8 @@ export default function PantallaExamenes() {
               </View>
             ) : (
               <Text className="mb-3 text-center text-xs text-slate-300">
-                Escanea el QR de la hoja o selecciona al alumno manualmente.
+                Escanea el QR del examen. La cámara leerá el nombre escrito y
+                calificará la hoja automáticamente.
               </Text>
             )}
 
@@ -1719,57 +1789,28 @@ export default function PantallaExamenes() {
               </View>
             ) : null}
 
-            <View className="flex-row gap-2">
+            {!alumnoSeleccionado ? (
               <Pressable
                 onPress={() => setSelectorAlumnoVisible((actual) => !actual)}
                 disabled={procesando}
-                className="min-h-12 flex-1 items-center justify-center rounded-xl border border-slate-600 px-3 py-3"
+                className="min-h-12 flex-row items-center justify-center rounded-xl border border-slate-600 px-3 py-3"
               >
                 <Text className="text-center text-xs font-bold text-white">
-                  Elegir alumno
+                  {selectorAlumnoVisible
+                    ? "Ocultar alumnos"
+                    : "Seleccionar alumno manualmente"}
                 </Text>
               </Pressable>
+            ) : null}
 
-              {qrProcesado && !alumnoSeleccionado ? (
-                <Pressable
-                  onPress={() => {
-                    setQrProcesado(false);
-                    setQrError("");
-                  }}
-                  className="min-h-12 flex-1 items-center justify-center rounded-xl border border-slate-600 px-3 py-3"
-                >
-                  <Text className="text-center text-xs font-bold text-white">
-                    Reintentar QR
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            <Pressable
-              onPress={() => void capturarYCalificar()}
-              disabled={!alumnoSeleccionado || !camaraLista || procesando}
-              className="mt-2 min-h-14 flex-row items-center justify-center rounded-xl bg-emerald-600 px-4 py-3 active:opacity-70"
-              style={{
-                opacity:
-                  !alumnoSeleccionado || !camaraLista || procesando ? 0.5 : 1,
-              }}
-            >
-              {procesando ? (
-                <>
-                  <ActivityIndicator color="#ffffff" />
-                  <Text className="ml-2 font-extrabold text-white">
-                    Leyendo respuestas...
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <FontAwesomeIcon icon={faCamera} size={17} color="#ffffff" />
-                  <Text className="ml-2 font-extrabold text-white">
-                    Capturar y calificar
-                  </Text>
-                </>
-              )}
-            </Pressable>
+            {procesando ? (
+              <View className="mt-3 min-h-12 flex-row items-center justify-center rounded-xl bg-emerald-700 px-4 py-3">
+                <ActivityIndicator color="#ffffff" />
+                <Text className="ml-2 font-extrabold text-white">
+                  Reconociendo nombre y calificando...
+                </Text>
+              </View>
+            ) : null}
           </View>
         </SafeAreaView>
       </Modal>
