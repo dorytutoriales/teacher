@@ -8,10 +8,10 @@ import {
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Link, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 type ParametrosClase = {
@@ -87,30 +87,6 @@ export default function PantallaClase() {
   const abrirPantallaCalificaciones = () => {
     router.push({
       pathname: "/calificaciones",
-      params: {
-        id: idClase,
-        nombreClase,
-        escuela,
-        grupo,
-        descripcion,
-      },
-    });
-  };
-
-  // Abrir exámenes utilizando navegación directa.
-  const abrirPantallaExamenes = () => {
-    if (!idClase || !idClase.trim()) {
-      Alert.alert(
-        "Error",
-        "No se pudo identificar la clase. Regresa a la lista de clases e inténtalo nuevamente.",
-      );
-      return;
-    }
-
-    console.log("Abriendo pantalla de exámenes:", idClase);
-
-    router.push({
-      pathname: "/examenes",
       params: {
         id: idClase,
         nombreClase,
@@ -229,6 +205,8 @@ export default function PantallaClase() {
             {/* Botones de opciones */}
 
             <View className="flex-1 justify-center gap-4 py-8">
+              {/* Alumnos */}
+
               <Pressable
                 onPress={abrirPantallaAlumnos}
                 accessibilityRole="button"
@@ -241,6 +219,8 @@ export default function PantallaClase() {
                   Alumnos
                 </Text>
               </Pressable>
+
+              {/* Asistencias */}
 
               <Pressable
                 onPress={abrirPantallaAsistencias}
@@ -259,6 +239,8 @@ export default function PantallaClase() {
                 </Text>
               </Pressable>
 
+              {/* Calificaciones */}
+
               <Pressable
                 onPress={abrirPantallaCalificaciones}
                 accessibilityRole="button"
@@ -276,24 +258,37 @@ export default function PantallaClase() {
                 </Text>
               </Pressable>
 
-              {/* EXÁMENES */}
+              {/* EXÁMENES: NAVEGACIÓN DIRECTA */}
 
-              <Pressable
-                onPressIn={abrirPantallaExamenes}
-                accessibilityRole="button"
-                accessibilityLabel="Abrir exámenes"
-                className="w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-5 py-4 active:opacity-70 dark:bg-blue-500"
+              <Link
+                href={{
+                  pathname: "/examenes",
+                  params: {
+                    id: idClase,
+                    nombreClase,
+                    escuela,
+                    grupo,
+                    descripcion,
+                  },
+                }}
+                asChild
               >
-                <FontAwesomeIcon
-                  icon={faFileCircleCheck}
-                  size={22}
-                  color="#ffffff"
-                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Abrir exámenes"
+                  className="w-full flex-row items-center justify-center rounded-xl bg-blue-600 px-5 py-4 active:opacity-70 dark:bg-blue-500"
+                >
+                  <FontAwesomeIcon
+                    icon={faFileCircleCheck}
+                    size={22}
+                    color="#ffffff"
+                  />
 
-                <Text className="ml-3 text-lg font-bold text-white">
-                  Exámenes
-                </Text>
-              </Pressable>
+                  <Text className="ml-3 text-lg font-bold text-white">
+                    Roxanna examenes
+                  </Text>
+                </Pressable>
+              </Link>
             </View>
           </View>
         </ScrollView>
